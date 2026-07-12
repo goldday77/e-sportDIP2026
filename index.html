@@ -5,18 +5,42 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Esport Championship — HUT DIP 2026</title>
 <link rel="icon" href="data:,">
-<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="tailwind.css">
 <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 <style>
-  body { background:#020617; margin:0; }
+  body { background:#ffffff; margin:0; font-family: sans-serif; }
+  #root:empty::after {
+    content: "Memuat aplikasi... jika layar ini tidak berubah dalam beberapa detik, cek pesan error di bawah (kalau ada) atau hubungi panitia teknis.";
+    display: block; padding: 24px; color: #64748b; font-size: 14px;
+  }
+  #boot-error {
+    display: none; margin: 16px; padding: 16px; border: 1px solid #fecaca;
+    background: #fef2f2; color: #991b1b; border-radius: 8px; font-size: 13px;
+    white-space: pre-wrap; font-family: monospace;
+  }
 </style>
 </head>
 <body>
 <div id="root"></div>
+<div id="boot-error"></div>
 
 <script>
+  // Menangkap error JavaScript yang tidak tertangani (misal CDN gagal
+  // dimuat, atau ada bug) dan menampilkannya langsung di layar, supaya
+  // tidak cuma jadi "layar kosong" yang membingungkan.
+  window.addEventListener("error", function (e) {
+    const box = document.getElementById("boot-error");
+    if (!box) return;
+    box.style.display = "block";
+    box.textContent =
+      "Terjadi error saat memuat aplikasi:\n" +
+      (e.message || "(tidak diketahui)") +
+      (e.filename ? "\nFile: " + e.filename + ":" + e.lineno : "") +
+      "\n\nCoba refresh halaman. Jika tetap muncul, screenshot pesan ini dan kirim ke panitia teknis.";
+  });
+
   // =====================================================================
   // KONFIGURASI GOOGLE SHEETS SEBAGAI DATABASE
   // =====================================================================
@@ -61,7 +85,7 @@
   };
 </script>
 
-<script type="text/babel" data-presets="react">
+<script type="text/babel">
 const { useState, useEffect, useCallback } = React;
 
 
@@ -1487,8 +1511,14 @@ function StumbleTab({ games, standings, onSetRank, readOnly }) {
   );
 }
 
-const root = ReactDOM.createRoot(document.getElementById("root"));
-root.render(<App />);
+try {
+  const root = ReactDOM.createRoot(document.getElementById("root"));
+  root.render(<App />);
+} catch (err) {
+  const box = document.getElementById("boot-error");
+  box.style.display = "block";
+  box.textContent = "Terjadi error saat menjalankan aplikasi:\n" + (err && err.message ? err.message : err);
+}
 </script>
 </body>
 </html>
