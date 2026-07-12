@@ -1,0 +1,1494 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Esport Championship — HUT DIP 2026</title>
+<link rel="icon" href="data:,">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  body { background:#020617; margin:0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+  // =====================================================================
+  // KONFIGURASI GOOGLE SHEETS SEBAGAI DATABASE
+  // =====================================================================
+  // 1. Buat Google Sheet baru -> Extensions > Apps Script -> tempel isi
+  //    file Code.gs yang disediakan -> Deploy > New deployment > Web app
+  //    (Execute as: Me, Who has access: Anyone) -> copy URL-nya ke bawah.
+  // 2. Tempel URL Web App itu di sini, di antara tanda kutip.
+  // =====================================================================
+  const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbxfNSR2dtEJiLyzrzsJbc8YTzT31eDvgkbpE2Kb-Ef4g3oF6br-3qRhevV32umznWakyw/exec";
+
+  // Shim ini meniru API window.storage yang dipakai di dalam aplikasi
+  // (get/set dengan key & flag "shared"), tapi datanya sekarang betulan
+  // disimpan & disinkronkan lewat Google Sheets, bukan lewat akun Claude.
+  window.storage = {
+    async get(key) {
+      if (!SHEET_API_URL || SHEET_API_URL.includes("PASTE_URL")) {
+        console.warn("SHEET_API_URL belum diisi. Lihat komentar di atas index.html.");
+        return null;
+      }
+      const res = await fetch(`${SHEET_API_URL}?key=${encodeURIComponent(key)}&t=${Date.now()}`);
+      if (!res.ok) throw new Error("Gagal mengambil data (HTTP " + res.status + ")");
+      const json = await res.json();
+      if (json.value === null || json.value === undefined || json.value === "") return null;
+      return { value: json.value };
+    },
+    async set(key, value) {
+      if (!SHEET_API_URL || SHEET_API_URL.includes("PASTE_URL")) {
+        console.warn("SHEET_API_URL belum diisi. Lihat komentar di atas index.html.");
+        throw new Error("SHEET_API_URL belum dikonfigurasi");
+      }
+      const res = await fetch(SHEET_API_URL, {
+        method: "POST",
+        // Sengaja pakai text/plain (bukan application/json) supaya browser
+        // tidak mengirim OPTIONS preflight request, karena Apps Script
+        // Web App tidak menangani preflight itu. Isi body tetap JSON valid.
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ key, value }),
+      });
+      if (!res.ok) throw new Error("Gagal menyimpan data (HTTP " + res.status + ")");
+      return { value };
+    },
+  };
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useCallback } = React;
+
+
+const SUBDITS = ["TKDI", "PDI", "PDE", "AD", "RKWPSD"];
+const STORAGE_KEY = "dip-esports-hut-2026";
+// Kode akses untuk masuk Mode Panitia (bisa edit skor & bagan).
+// Ganti nilai ini kalau ingin kode yang berbeda, lalu beri tahu panitia.
+const PANITIA_ACCESS_CODE = "DIP2026";
+
+const SUBDIT_STYLE = {
+  TKDI: "bg-sky-500/15 text-sky-300 border-sky-500/40",
+  PDI: "bg-lime-500/15 text-lime-300 border-lime-500/40",
+  PDE: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/40",
+  AD: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  RKWPSD: "bg-cyan-500/15 text-cyan-300 border-cyan-500/40",
+};
+
+const SUBDIT_HEX = {
+  TKDI: "#0ea5e9",
+  PDI: "#84cc16",
+  PDE: "#d946ef",
+  AD: "#f59e0b",
+  RKWPSD: "#06b6d4",
+};
+
+const POINTS_TABLE = { 1: 10, 2: 9, 3: 8, 4: 7, 5: 6, 6: 5, 7: 4, 8: 3, 9: 2, 10: 1 };
+
+const GAME_META = {
+  ml: { label: "Mobile Legends", accent: "rose", short: "ML" },
+  fc26: { label: "EA Sports FC 26", accent: "emerald", short: "FC26" },
+  stumble: { label: "Stumble Guys", accent: "violet", short: "SG" },
+  ctr: { label: "Crash Team Racing", accent: "orange", short: "CTR" },
+};
+
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function circleMethod(teamsIn) {
+  let teams = [...teamsIn];
+  if (teams.length % 2 !== 0) teams.push("BYE");
+  const n = teams.length;
+  const rounds = [];
+  let arr = [...teams];
+  for (let r = 0; r < n - 1; r++) {
+    const roundMatches = [];
+    for (let i = 0; i < n / 2; i++) {
+      const a = arr[i];
+      const b = arr[n - 1 - i];
+      if (a !== "BYE" && b !== "BYE") roundMatches.push({ a, b });
+    }
+    rounds.push(roundMatches);
+    const fixed = arr[0];
+    const rest = arr.slice(1);
+    rest.unshift(rest.pop());
+    arr = [fixed, ...rest];
+  }
+  return rounds;
+}
+
+function makeSchedule(kind) {
+  const rounds = circleMethod(shuffle(SUBDITS));
+  return rounds.map((matches, rIdx) => ({
+    round: rIdx + 1,
+    matches: matches.map((m, mIdx) => {
+      const base = { id: `${kind}-r${rIdx + 1}m${mIdx + 1}`, a: m.a, b: m.b };
+      return kind === "fc26"
+        ? { ...base, scoreA: null, scoreB: null }
+        : { ...base, races: [null, null, null] };
+    }),
+  }));
+}
+
+function defaultData() {
+  return {
+    ml: { byeTeam: null, m1: null, m2: null, scores: {}, pending: [] },
+    fc26: { rounds: null, tiebreaks: [] },
+    ctr: { rounds: null, tiebreaks: [] },
+    stumble: {
+      games: [1, 2, 3, 4, 5].map((n) => ({
+        name: `Game ${n}`,
+        ranks: {},
+      })),
+    },
+  };
+}
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function hasAnyScoreFc(rounds) {
+  return !!rounds && rounds.some((r) => r.matches.some((m) => m.scoreA != null || m.scoreB != null));
+}
+function hasAnyRaceCtr(rounds) {
+  return !!rounds && rounds.some((r) => r.matches.some((m) => (m.races || []).some((x) => x != null)));
+}
+
+function fc26Standings(rounds, tiebreaks) {
+  const table = {};
+  SUBDITS.forEach((s) => (table[s] = { team: s, played: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, pts: 0 }));
+  (rounds || []).forEach((round) =>
+    round.matches.forEach((m) => {
+      if (m.scoreA != null && m.scoreB != null) {
+        const A = table[m.a];
+        const B = table[m.b];
+        A.played++;
+        B.played++;
+        A.gf += m.scoreA;
+        A.ga += m.scoreB;
+        B.gf += m.scoreB;
+        B.ga += m.scoreA;
+        if (m.scoreA > m.scoreB) {
+          A.w++;
+          A.pts += 3;
+          B.l++;
+        } else if (m.scoreA < m.scoreB) {
+          B.w++;
+          B.pts += 3;
+          A.l++;
+        } else {
+          A.d++;
+          B.d++;
+          A.pts += 1;
+          B.pts += 1;
+        }
+      }
+    })
+  );
+  const arr = Object.values(table);
+  arr.sort((x, y) => {
+    if (y.pts !== x.pts) return y.pts - x.pts;
+    const gdX = x.gf - x.ga;
+    const gdY = y.gf - y.ga;
+    if (gdY !== gdX) return gdY - gdX;
+    const tb = (tiebreaks || []).find(
+      (t) => t.winner && ((t.a === x.team && t.b === y.team) || (t.a === y.team && t.b === x.team))
+    );
+    if (tb) return tb.winner === x.team ? -1 : 1;
+    return 0;
+  });
+  return arr;
+}
+
+function ctrMatchWinner(races) {
+  let aW = 0;
+  let bW = 0;
+  for (const r of races || []) {
+    if (r === "a") aW++;
+    if (r === "b") bW++;
+    if (aW === 2) return "a";
+    if (bW === 2) return "b";
+  }
+  return null;
+}
+
+function ctrStandings(rounds, tiebreaks) {
+  const table = {};
+  SUBDITS.forEach((s) => (table[s] = { team: s, played: 0, w: 0, l: 0, pts: 0 }));
+  (rounds || []).forEach((round) =>
+    round.matches.forEach((m) => {
+      const w = ctrMatchWinner(m.races);
+      if (w) {
+        const winTeam = w === "a" ? m.a : m.b;
+        const loseTeam = w === "a" ? m.b : m.a;
+        table[winTeam].played++;
+        table[winTeam].w++;
+        table[winTeam].pts += 1;
+        table[loseTeam].played++;
+        table[loseTeam].l++;
+      }
+    })
+  );
+  const arr = Object.values(table);
+  arr.sort((x, y) => {
+    if (y.pts !== x.pts) return y.pts - x.pts;
+    const tb = (tiebreaks || []).find(
+      (t) => t.winner && ((t.a === x.team && t.b === y.team) || (t.a === y.team && t.b === x.team))
+    );
+    if (tb) return tb.winner === x.team ? -1 : 1;
+    return 0;
+  });
+  return arr;
+}
+
+function stumbleStandings(games) {
+  const totals = {};
+  SUBDITS.forEach((s) => (totals[s] = 0));
+  (games || []).forEach((g) => {
+    Object.entries(g.ranks || {}).forEach(([rank, subdit]) => {
+      if (subdit && totals[subdit] != null) {
+        totals[subdit] += POINTS_TABLE[rank] || 0;
+      }
+    });
+  });
+  return Object.entries(totals)
+    .map(([team, pts]) => ({ team, pts }))
+    .sort((a, b) => b.pts - a.pts);
+}
+
+const ML_WIN_GAMES = 2; // Best of 3 -> menang jika unggul 2 game
+
+function mlScoreOf(scores, key) {
+  return (scores && scores[key]) || { a: 0, b: 0 };
+}
+
+function winnerFromScore(scores, key, teams) {
+  if (!teams || !teams.a || !teams.b) return null;
+  const s = mlScoreOf(scores, key);
+  if (s.a >= ML_WIN_GAMES) return teams.a;
+  if (s.b >= ML_WIN_GAMES) return teams.b;
+  return null;
+}
+
+function getMLDerived(ml) {
+  const { byeTeam, m1, m2 } = ml;
+  const scores = ml.scores || {};
+  const pending = ml.pending || [];
+  // Selama undian match 1 & 2 berlangsung, tim yang sudah keluar langsung ditampilkan di slotnya.
+  const m1Teams = m1 || { a: pending[0] || null, b: pending[1] || null };
+  const m2Teams = m2 || { a: pending[2] || null, b: null };
+  const m1Winner = winnerFromScore(scores, "m1", m1Teams);
+  const m1Loser = m1Winner ? (m1Winner === m1Teams.a ? m1Teams.b : m1Teams.a) : null;
+  const m2Winner = winnerFromScore(scores, "m2", m2Teams);
+  const m2Loser = m2Winner ? (m2Winner === m2Teams.a ? m2Teams.b : m2Teams.a) : null;
+  // Setiap slot tim ditampilkan segera setelah pasti, tanpa menunggu lawannya diketahui.
+  const maTeams = { a: byeTeam || null, b: m1Winner || null };
+  const maWinner = winnerFromScore(scores, "ma", maTeams);
+  const maLoser = maWinner ? (maWinner === maTeams.a ? maTeams.b : maTeams.a) : null;
+  const m3Teams = { a: maWinner || null, b: m2Winner || null };
+  const m3Winner = winnerFromScore(scores, "m3", m3Teams);
+  const lb1Teams = { a: m1Loser || null, b: m2Loser || null };
+  const lb1Winner = winnerFromScore(scores, "lb1", lb1Teams);
+  const lb2Teams = { a: lb1Winner || null, b: maLoser || null };
+  const lb2Winner = winnerFromScore(scores, "lb2", lb2Teams);
+  const lb2Loser = lb2Winner ? (lb2Winner === lb2Teams.a ? lb2Teams.b : lb2Teams.a) : null;
+  const gfTeams = { a: m3Winner || null, b: lb2Winner || null };
+  const gfWinner = winnerFromScore(scores, "gf", gfTeams);
+  const needsReset = !!(gfWinner && lb2Winner && gfWinner === lb2Winner);
+  const gfResetTeams = needsReset ? { a: m3Winner, b: lb2Winner } : null;
+  const gfResetWinner = winnerFromScore(scores, "gfReset", gfResetTeams);
+  const champion = gfWinner ? (gfWinner === m3Winner ? m3Winner : gfResetWinner || null) : null;
+  const runnerUp = champion ? (champion === m3Winner ? lb2Winner : m3Winner) : null;
+  return {
+    m1, m2, m1Teams, m2Teams, byeTeam, scores,
+    m1Winner, m1Loser, m2Winner, m2Loser,
+    maTeams, maWinner, maLoser, m3Teams, m3Winner,
+    lb1Teams, lb1Winner, lb2Teams, lb2Winner, lb2Loser,
+    gfTeams, gfWinner, needsReset, gfResetTeams, gfResetWinner,
+    champion, runnerUp, thirdPlace: lb2Loser,
+  };
+}
+
+function ShuffleOverlay({ label }) {
+  return (
+    <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 mb-6 flex flex-col items-center gap-4 dip-anim-fade-up">
+      <div className="text-4xl dip-anim-dice">🎲</div>
+      <div className="flex flex-wrap justify-center gap-2 max-w-md">
+        {SUBDITS.map((s, i) => (
+          <span
+            key={s}
+            className={`px-2.5 py-1 rounded border text-xs font-bold dip-anim-shuffle ${SUBDIT_STYLE[s]}`}
+            style={{ animationDelay: `${i * 90}ms` }}
+          >
+            {s}
+          </span>
+        ))}
+      </div>
+      <div className="text-xs font-black uppercase tracking-widest text-slate-400 animate-pulse">
+        {label || "Mengacak jadwal pertandingan..."}
+      </div>
+    </div>
+  );
+}
+
+function Pill({ team }) {
+  if (!team) return <span className="text-slate-600 italic text-xs">- menunggu -</span>;
+  return (
+    <span className={`inline-block px-2 py-0.5 rounded border text-xs font-bold ${SUBDIT_STYLE[team] || "bg-slate-700 text-slate-300 border-slate-600"}`}>
+      {team}
+    </span>
+  );
+}
+
+function MLMatchBox({ title, teams, score, winner, onScore, readOnly }) {
+  const t = teams || { a: null, b: null };
+  const bothKnown = !!(t.a && t.b);
+  const s = score || { a: 0, b: 0 };
+  return (
+    <div className="bg-slate-900 border border-slate-700 rounded-lg p-2.5 w-56 shrink-0">
+      <div className="flex items-center justify-between mb-1.5 gap-2">
+        <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">{title}</div>
+        {winner && (
+          <div className="text-[10px] font-black text-emerald-400 whitespace-nowrap">{s.a}-{s.b}</div>
+        )}
+      </div>
+      <div className="space-y-1">
+        {["a", "b"].map((slot) => {
+          const team = t[slot];
+          const isWinner = winner === team;
+          return (
+            <div
+              key={slot}
+              className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded border text-xs font-bold
+                ${!team ? "bg-slate-800/40 border-slate-800 border-dashed text-slate-600 italic" : isWinner ? "bg-emerald-500/20 border-emerald-500 text-emerald-300" : "bg-slate-800 border-slate-700 text-slate-200"}
+                ${winner && team && !isWinner ? "opacity-40" : ""}`}
+            >
+              <span className="truncate">{team || "menunggu..."}</span>
+              {bothKnown && (
+                readOnly ? (
+                  <span className="w-4 text-center tabular-nums text-slate-300">{s[slot]}</span>
+                ) : (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => onScore(slot, -1)}
+                      disabled={s[slot] <= 0}
+                      className="w-5 h-5 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-30 disabled:cursor-default text-[11px] leading-none font-black"
+                    >
+                      −
+                    </button>
+                    <span className="w-4 text-center tabular-nums">{s[slot]}</span>
+                    <button
+                      onClick={() => onScore(slot, 1)}
+                      disabled={!!winner}
+                      className="w-5 h-5 rounded bg-amber-500/80 hover:bg-amber-400 disabled:opacity-30 disabled:cursor-default text-[11px] leading-none font-black text-slate-950"
+                    >
+                      +
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {bothKnown ? (
+        <div className="mt-1.5 text-[11px] text-slate-400 text-center">
+          {winner ? (
+            <span>
+              <span className="font-bold text-emerald-400">{winner}</span> menang{" "}
+              <span className="font-black text-slate-200">{s.a}-{s.b}</span> lawan{" "}
+              {winner === t.a ? t.b : t.a}
+            </span>
+          ) : (
+            <span className="text-slate-600">Skor berjalan: {s.a}-{s.b}</span>
+          )}
+        </div>
+      ) : (
+        (t.a || t.b) && (
+          <div className="mt-1.5 text-[11px] text-slate-600 italic text-center">Menunggu lawan...</div>
+        )
+      )}
+    </div>
+  );
+}
+
+function TieBreakEditor({ tiebreaks, onAdd, onSetWinner, label, readOnly }) {
+  const [a, setA] = useState(SUBDITS[0]);
+  const [b, setB] = useState(SUBDITS[1]);
+  return (
+    <div className="bg-slate-900/60 border border-slate-700 rounded-lg p-3 mt-4">
+      <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">{label}</div>
+      {!readOnly && (
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <select value={a} onChange={(e) => setA(e.target.value)} className="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-200">
+            {SUBDITS.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+          <span className="text-slate-500 text-xs">vs</span>
+          <select value={b} onChange={(e) => setB(e.target.value)} className="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-sm text-slate-200">
+            {SUBDITS.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+          <button
+            onClick={() => { if (a !== b) onAdd(a, b); }}
+            className="px-3 py-1 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 text-xs font-bold hover:bg-amber-500/30"
+          >
+            + Tambah Tie Break
+          </button>
+        </div>
+      )}
+      {tiebreaks.length > 0 && (
+        <div className="space-y-1.5">
+          {tiebreaks.map((t, idx) => (
+            <div key={idx} className="flex items-center gap-2 text-xs bg-slate-800/60 rounded px-2 py-1.5">
+              <Pill team={t.a} /> <span className="text-slate-500">vs</span> <Pill team={t.b} />
+              <span className="text-slate-500 mx-1">→ pemenang:</span>
+              {readOnly ? (
+                t.winner ? <Pill team={t.winner} /> : <span className="text-slate-600 italic">belum ditentukan</span>
+              ) : (
+                [t.a, t.b].map((team) => (
+                  <button
+                    key={team}
+                    onClick={() => onSetWinner(idx, team)}
+                    className={`px-2 py-0.5 rounded border font-bold ${t.winner === team ? "bg-emerald-500/20 border-emerald-500 text-emerald-300" : "bg-slate-700 border-slate-600 text-slate-300"}`}
+                  >
+                    {team}
+                  </button>
+                ))
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function polarPoint(cx, cy, r, angleDeg) {
+  const rad = (angleDeg * Math.PI) / 180;
+  return { x: cx + r * Math.sin(rad), y: cy - r * Math.cos(rad) };
+}
+function arcPath(cx, cy, r, a0, a1) {
+  const p0 = polarPoint(cx, cy, r, a0);
+  const p1 = polarPoint(cx, cy, r, a1);
+  const large = a1 - a0 > 180 ? 1 : 0;
+  return `M ${cx} ${cy} L ${p0.x} ${p0.y} A ${r} ${r} 0 ${large} 1 ${p1.x} ${p1.y} Z`;
+}
+
+function SpinWheel({ options, onFinish, spinLabel, disabled }) {
+  const [rotation, setRotation] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const size = 260;
+  const cx = size / 2;
+  const cy = size / 2;
+  const r = size / 2 - 6;
+  const segAngle = 360 / options.length;
+
+  const handleSpin = () => {
+    if (disabled || spinning || options.length === 0) return;
+    const winnerIndex = Math.floor(Math.random() * options.length);
+    const currentMod = ((rotation % 360) + 360) % 360;
+    const desiredMod = (360 - (winnerIndex * segAngle + segAngle / 2) + 360) % 360;
+    let diff = desiredMod - currentMod;
+    if (diff < 0) diff += 360;
+    const extraSpins = 5 + Math.floor(Math.random() * 3);
+    const target = rotation + extraSpins * 360 + diff;
+    setSpinning(true);
+    setRotation(target);
+    setTimeout(() => {
+      setSpinning(false);
+      onFinish(options[winnerIndex]);
+    }, 4200);
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4">
+      <div className="relative" style={{ width: size, height: size }}>
+        <div
+          className="absolute left-1/2 -top-1 z-10"
+          style={{ transform: "translateX(-50%)", width: 0, height: 0, borderLeft: "10px solid transparent", borderRight: "10px solid transparent", borderTop: "18px solid #fbbf24" }}
+        />
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          style={{
+            transform: `rotate(${rotation}deg)`,
+            transition: spinning ? "transform 4.2s cubic-bezier(0.13,0.6,0.1,1)" : "none",
+          }}
+        >
+          <circle cx={cx} cy={cy} r={r + 3} fill="#0f172a" stroke="#334155" strokeWidth="2" />
+          {options.map((opt, i) => {
+            const a0 = i * segAngle;
+            const a1 = (i + 1) * segAngle;
+            const mid = a0 + segAngle / 2;
+            const labelPos = polarPoint(cx, cy, r * 0.62, mid);
+            return (
+              <g key={opt + i}>
+                <path d={arcPath(cx, cy, r, a0, a1)} fill={SUBDIT_HEX[opt] || "#475569"} stroke="#0f172a" strokeWidth="2" />
+                <text
+                  x={labelPos.x}
+                  y={labelPos.y}
+                  fill="#0f172a"
+                  fontSize="13"
+                  fontWeight="800"
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  transform={`rotate(${mid}, ${labelPos.x}, ${labelPos.y})`}
+                >
+                  {opt}
+                </text>
+              </g>
+            );
+          })}
+          <circle cx={cx} cy={cy} r={20} fill="#1e293b" stroke="#fbbf24" strokeWidth="2" />
+        </svg>
+      </div>
+      <button
+        onClick={handleSpin}
+        disabled={spinning || disabled}
+        className="px-6 py-2.5 rounded-lg bg-amber-500 text-slate-950 text-sm font-black uppercase hover:bg-amber-400 disabled:opacity-50 shadow-lg shadow-amber-500/20"
+      >
+        {spinning ? "Memutar..." : disabled ? "🔒 Khusus Panitia" : spinLabel || "🎡 Putar!"}
+      </button>
+    </div>
+  );
+}
+
+function PanitiaLoginModal({ onSubmit, onClose, error }) {
+  const [code, setCode] = useState("");
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4" onClick={onClose}>
+      <div
+        className="bg-slate-900 border border-slate-700 rounded-xl p-5 w-full max-w-xs dip-anim-fade-up"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="text-sm font-black uppercase text-amber-300 mb-1">🔐 Masuk Mode Panitia</div>
+        <p className="text-xs text-slate-500 mb-3">Masukkan kode akses panitia untuk bisa mengedit skor & bagan.</p>
+        <input
+          type="password"
+          value={code}
+          autoFocus
+          onChange={(e) => setCode(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") onSubmit(code); }}
+          placeholder="Kode akses"
+          className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 mb-2"
+        />
+        {error && <div className="text-xs text-rose-400 font-semibold mb-2">{error}</div>}
+        <div className="flex gap-2 mt-3">
+          <button
+            onClick={onClose}
+            className="flex-1 px-3 py-2 rounded-lg border border-slate-700 text-slate-400 text-xs font-bold hover:bg-slate-800"
+          >
+            Batal
+          </button>
+          <button
+            onClick={() => onSubmit(code)}
+            className="flex-1 px-3 py-2 rounded-lg bg-amber-500 text-slate-950 text-xs font-black uppercase hover:bg-amber-400"
+          >
+            Masuk
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState("");
+  const [lastSaved, setLastSaved] = useState(null);
+  const [tab, setTab] = useState("overview");
+  const [toast, setToast] = useState("");
+  const [shufflingKind, setShufflingKind] = useState(null); // "fc26" | "ctr" | null
+  const [genId, setGenId] = useState({ fc26: 0, ctr: 0 });
+  const [role, setRole] = useState("viewer"); // "viewer" | "panitia" — hanya berlaku di perangkat ini
+  const [showLogin, setShowLogin] = useState(false);
+  const [loginError, setLoginError] = useState("");
+  const isPanitia = role === "panitia";
+  const dataRef = React.useRef(data);
+  const savedSnapshotRef = React.useRef(savedSnapshot);
+  const savingRef = React.useRef(false);
+  const autoSaveTimerRef = React.useRef(null);
+  dataRef.current = data;
+  savedSnapshotRef.current = savedSnapshot;
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await window.storage.get(STORAGE_KEY, true);
+      if (res && res.value) {
+        const parsed = JSON.parse(res.value);
+        setData(parsed);
+        setSavedSnapshot(JSON.stringify(parsed));
+      } else {
+        const d = defaultData();
+        setData(d);
+        setSavedSnapshot(JSON.stringify(d));
+      }
+    } catch (e) {
+      const d = defaultData();
+      setData(d);
+      setSavedSnapshot(JSON.stringify(d));
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  const saveData = async (opts) => {
+    const silent = opts && opts.silent;
+    setSaving(true);
+    savingRef.current = true;
+    try {
+      const snapshot = JSON.stringify(dataRef.current);
+      await window.storage.set(STORAGE_KEY, snapshot, true);
+      setSavedSnapshot(snapshot);
+      setLastSaved(new Date());
+      if (!silent) {
+        setToast("Tersimpan!");
+        setTimeout(() => setToast(""), 2000);
+      }
+    } catch (e) {
+      setToast("Gagal menyimpan, coba lagi.");
+      setTimeout(() => setToast(""), 3000);
+    }
+    setSaving(false);
+    savingRef.current = false;
+  };
+
+  // Auto-save: setiap ada perubahan (skor, eliminasi, dll), simpan otomatis
+  // ke penyimpanan bersama setelah jeda singkat, tanpa perlu klik tombol.
+  useEffect(() => {
+    if (loading || !data) return;
+    if (JSON.stringify(data) === savedSnapshot) return; // tidak ada perubahan
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      saveData({ silent: true });
+    }, 800);
+    return () => clearTimeout(autoSaveTimerRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, loading]);
+
+  // Auto-sync: setiap beberapa detik, tarik data terbaru dari penyimpanan
+  // bersama supaya panitia lain langsung lihat update skor/eliminasi terkini.
+  // Hanya menarik saat tidak sedang menyimpan & tidak ada perubahan lokal
+  // yang belum tersimpan, supaya tidak menimpa input yang sedang berjalan.
+  useEffect(() => {
+    if (loading) return;
+    const iv = setInterval(async () => {
+      if (savingRef.current) return;
+      const hasLocalChange = JSON.stringify(dataRef.current) !== savedSnapshotRef.current;
+      if (hasLocalChange) return;
+      setSyncing(true);
+      try {
+        const res = await window.storage.get(STORAGE_KEY, true);
+        if (res && res.value && res.value !== savedSnapshotRef.current) {
+          const parsed = JSON.parse(res.value);
+          setData(parsed);
+          setSavedSnapshot(res.value);
+        }
+      } catch (e) {
+        // diamkan; coba lagi di interval berikutnya
+      }
+      setSyncing(false);
+    }, 4000);
+    return () => clearInterval(iv);
+  }, [loading]);
+
+  const handlePanitiaLogin = (code) => {
+    if (code === PANITIA_ACCESS_CODE) {
+      setRole("panitia");
+      setShowLogin(false);
+      setLoginError("");
+      setToast("Masuk sebagai Panitia");
+      setTimeout(() => setToast(""), 2000);
+    } else {
+      setLoginError("Kode akses salah.");
+    }
+  };
+  const handleLogout = () => {
+    setRole("viewer");
+    setToast("Kembali ke Mode Penonton");
+    setTimeout(() => setToast(""), 2000);
+  };
+
+  const update = (mutator) => {
+    setData((prev) => {
+      const next = deepClone(prev);
+      mutator(next);
+      return next;
+    });
+  };
+
+  if (loading || !data) {
+    return (
+      <div className="min-h-[400px] flex items-center justify-center bg-slate-950 text-slate-400 text-sm">
+        Memuat data turnamen...
+      </div>
+    );
+  }
+
+  const unsaved = JSON.stringify(data) !== savedSnapshot;
+  const mlD = getMLDerived(data.ml);
+
+  // ---- ML actions ----
+  const commitBye = (team) => {
+    update((d) => { d.ml = { byeTeam: team, m1: null, m2: null, scores: {}, pending: [] }; });
+  };
+  const setMLPending = (pending) => {
+    update((d) => { d.ml.pending = pending; });
+  };
+  const commitPairing = (order) => {
+    update((d) => {
+      d.ml.m1 = { a: order[0], b: order[1] };
+      d.ml.m2 = { a: order[2], b: order[3] };
+      d.ml.scores = {};
+      d.ml.pending = [];
+    });
+  };
+  const resetML = () => {
+    if (!window.confirm("Reset total bagan Mobile Legends?")) return;
+    update((d) => { d.ml = { byeTeam: null, m1: null, m2: null, scores: {}, pending: [] }; });
+  };
+  const CLEAR_MAP = {
+    m1: ["ma", "m3", "lb1", "lb2", "gf", "gfReset"],
+    m2: ["m3", "lb1", "lb2", "gf", "gfReset"],
+    ma: ["m3", "lb2", "gf", "gfReset"],
+    m3: ["gf", "gfReset"],
+    lb1: ["lb2", "gf", "gfReset"],
+    lb2: ["gf", "gfReset"],
+    gf: ["gfReset"],
+    gfReset: [],
+  };
+  const setMLScore = (key, side, delta) => {
+    update((d) => {
+      if (!d.ml.scores) d.ml.scores = {};
+      const cur = d.ml.scores[key] || { a: 0, b: 0 };
+      const prevWinnerSide = cur.a >= ML_WIN_GAMES ? "a" : cur.b >= ML_WIN_GAMES ? "b" : null;
+      const nextVal = Math.max(0, cur[side] + delta);
+      const next = { ...cur, [side]: nextVal };
+      d.ml.scores[key] = next;
+      const newWinnerSide = next.a >= ML_WIN_GAMES ? "a" : next.b >= ML_WIN_GAMES ? "b" : null;
+      if (prevWinnerSide !== newWinnerSide) {
+        (CLEAR_MAP[key] || []).forEach((k) => { delete d.ml.scores[k]; });
+      }
+    });
+  };
+
+  // ---- FC26 / CTR actions ----
+  const genSchedule = (kind) => {
+    const rounds = data[kind].rounds;
+    const played = kind === "fc26" ? hasAnyScoreFc(rounds) : hasAnyRaceCtr(rounds);
+    if (rounds && played) {
+      if (!window.confirm("Mengacak ulang jadwal akan menghapus semua skor yang sudah diinput. Lanjutkan?")) return;
+    }
+    if (shufflingKind) return;
+    setShufflingKind(kind);
+    setTimeout(() => {
+      update((d) => { d[kind].rounds = makeSchedule(kind); });
+      setGenId((g) => ({ ...g, [kind]: g[kind] + 1 }));
+      setShufflingKind(null);
+    }, 1400);
+  };
+  const setFcScore = (matchId, field, value) => {
+    update((d) => {
+      d.fc26.rounds.forEach((r) => r.matches.forEach((m) => {
+        if (m.id === matchId) m[field] = value === "" ? null : Math.max(0, Number(value));
+      }));
+    });
+  };
+  const setCtrRace = (matchId, raceIdx, value) => {
+    update((d) => {
+      d.ctr.rounds.forEach((r) => r.matches.forEach((m) => {
+        if (m.id === matchId) m.races[raceIdx] = value || null;
+      }));
+    });
+  };
+  const addTiebreak = (kind, a, b) => update((d) => { d[kind].tiebreaks.push({ a, b, winner: null }); });
+  const setTiebreakWinner = (kind, idx, winner) => update((d) => { d[kind].tiebreaks[idx].winner = winner; });
+
+  // ---- Stumble Guys actions ----
+  const setStumbleRank = (gameIdx, rank, subdit) => {
+    update((d) => {
+      if (subdit) d.stumble.games[gameIdx].ranks[rank] = subdit;
+      else delete d.stumble.games[gameIdx].ranks[rank];
+    });
+  };
+
+  const fcStand = fc26Standings(data.fc26.rounds, data.fc26.tiebreaks);
+  const ctrStand = ctrStandings(data.ctr.rounds, data.ctr.tiebreaks);
+  const sgStand = stumbleStandings(data.stumble.games);
+
+  const buildSummaryText = () => {
+    const lines = [];
+    lines.push("🏆 UPDATE ESPORT CHAMPIONSHIP — HUT DIP 2026");
+    lines.push(`(per ${new Date().toLocaleString("id-ID")})`);
+    lines.push("");
+
+    lines.push("🎮 MOBILE LEGENDS");
+    if (mlD.champion) {
+      lines.push(`🥇 Juara: ${mlD.champion}`);
+      if (mlD.runnerUp) lines.push(`🥈 Runner-up: ${mlD.runnerUp}`);
+      if (mlD.thirdPlace) lines.push(`🥉 Juara 3: ${mlD.thirdPlace}`);
+    } else {
+      const s = data.ml.scores || {};
+      const line = (label, teams, sc) => {
+        if (!teams || !teams.a || !teams.b) return null;
+        const scr = sc || { a: 0, b: 0 };
+        return `${label}: ${teams.a} ${scr.a}-${scr.b} ${teams.b}`;
+      };
+      [
+        line("Upper R1 (A vs B)", mlD.m1Teams, s.m1),
+        line("Upper R1 (D vs E)", mlD.m2Teams, s.m2),
+        line("Upper R2 (C vs Menang A/B)", mlD.maTeams, s.ma),
+        line("Juara Upper Bracket", mlD.m3Teams, s.m3),
+        line("Lower Bracket R1", mlD.lb1Teams, s.lb1),
+        line("Juara Lower Bracket", mlD.lb2Teams, s.lb2),
+        line("Grand Final", mlD.gfTeams, s.gf),
+        mlD.needsReset ? line("Grand Final Reset", mlD.gfResetTeams, s.gfReset) : null,
+      ].filter(Boolean).forEach((l) => lines.push(`• ${l}`));
+      if (!mlD.m1Teams && !mlD.m2Teams) lines.push("Belum ada undian bracket.");
+    }
+    lines.push("");
+
+    lines.push("⚽ EA SPORTS FC 26 — Klasemen");
+    if (fcStand.length) {
+      fcStand.forEach((r, i) => {
+        const gd = r.gf - r.ga;
+        lines.push(`${i + 1}. ${r.team} — ${r.pts} pts (${r.w}M ${r.d}S ${r.l}K, GD ${gd >= 0 ? "+" : ""}${gd})`);
+      });
+    } else {
+      lines.push("Jadwal belum dibuat.");
+    }
+    lines.push("");
+
+    lines.push("🏎️ CRASH TEAM RACING — Klasemen");
+    if (ctrStand.length) {
+      ctrStand.forEach((r, i) => lines.push(`${i + 1}. ${r.team} — ${r.pts} pts`));
+    } else {
+      lines.push("Jadwal belum dibuat.");
+    }
+    lines.push("");
+
+    lines.push("🎯 STUMBLE GUYS — Klasemen");
+    if (sgStand.length) {
+      sgStand.forEach((r, i) => lines.push(`${i + 1}. ${r.team} — ${r.pts} pts`));
+    } else {
+      lines.push("Belum ada data rank.");
+    }
+
+    return lines.join("\n");
+  };
+
+  const copySummary = async () => {
+    const text = buildSummaryText();
+    try {
+      await navigator.clipboard.writeText(text);
+      setToast("Ringkasan disalin! Tempel ke WA sekarang.");
+    } catch (e) {
+      setToast("Gagal menyalin, coba lagi.");
+    }
+    setTimeout(() => setToast(""), 2500);
+  };
+
+  const TABS = [
+    { id: "overview", label: "Ringkasan" },
+    { id: "ml", label: "Mobile Legends" },
+    { id: "fc26", label: "EA Sports FC 26" },
+    { id: "stumble", label: "Stumble Guys" },
+    { id: "ctr", label: "Crash Team Racing" },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans">
+      <style>{`
+        @keyframes dipFadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes dipShuffleFlicker { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.9); } }
+        @keyframes dipDiceSpin { 0% { transform: rotate(0deg) scale(1); } 50% { transform: rotate(180deg) scale(1.15); } 100% { transform: rotate(360deg) scale(1); } }
+        .dip-anim-fade-up { animation: dipFadeUp .4s ease both; }
+        .dip-anim-shuffle { animation: dipShuffleFlicker .7s ease-in-out infinite; }
+        .dip-anim-dice { display: inline-block; animation: dipDiceSpin 1s linear infinite; }
+      `}</style>
+      {/* Header */}
+      <div className="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-20 backdrop-blur">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-bold">HUT Direktorat DIP 2026</div>
+            <h1 className="text-lg font-black uppercase tracking-tight text-slate-50">Esport Championship</h1>
+            <div className="text-[10px] text-slate-500">Data tersinkron otomatis ke semua perangkat panitia</div>
+          </div>
+          <div className="flex items-center gap-2">
+            {toast && <span className="text-xs text-emerald-400 font-semibold">{toast}</span>}
+            {saving && <span className="text-xs text-amber-400 font-semibold">● Menyimpan...</span>}
+            {!saving && unsaved && <span className="text-xs text-amber-400 font-semibold">● Menunggu simpan otomatis...</span>}
+            {!saving && !unsaved && (
+              <span className="text-xs text-emerald-500 font-semibold flex items-center gap-1">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                Live{lastSaved ? ` · update ${lastSaved.toLocaleTimeString("id-ID")}` : ""}
+              </span>
+            )}
+            <button onClick={loadData} className="px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 text-xs font-bold hover:bg-slate-800">
+              ↻ Sinkron Sekarang
+            </button>
+            {isPanitia ? (
+              <>
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-black uppercase">
+                  🛠 Mode Panitia
+                </span>
+                <button onClick={copySummary} className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30">
+                  📋 Salin Ringkasan WA
+                </button>
+                <button onClick={handleLogout} className="px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 text-xs font-bold hover:bg-slate-800">
+                  Keluar
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-xs font-black uppercase">
+                  👁 Mode Penonton
+                </span>
+                <button
+                  onClick={() => { setShowLogin(true); setLoginError(""); }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black uppercase hover:bg-amber-400"
+                >
+                  🔐 Masuk Panitia
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="max-w-6xl mx-auto px-4 pb-2 flex gap-1.5 flex-wrap">
+          {SUBDITS.map((s) => <Pill key={s} team={s} />)}
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="max-w-6xl mx-auto px-4 pt-4">
+        <div className="flex gap-1 border-b border-slate-800 overflow-x-auto">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`px-4 py-2 text-sm font-bold whitespace-nowrap border-b-2 transition ${
+                tab === t.id ? "border-amber-400 text-amber-300" : "border-transparent text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="max-w-6xl mx-auto px-4 py-6">
+        {tab === "overview" && (
+          <Overview mlD={mlD} fcStand={fcStand} ctrStand={ctrStand} sgStand={sgStand} />
+        )}
+
+        {tab === "ml" && (
+          <MLTab
+            data={data.ml}
+            mlD={mlD}
+            onCommitBye={commitBye}
+            onCommitPairing={commitPairing}
+            onReset={resetML}
+            onScore={setMLScore}
+            onSetPending={setMLPending}
+            readOnly={!isPanitia}
+          />
+        )}
+
+        {tab === "fc26" && (
+          <RoundRobinTab
+            kind="fc26"
+            title="EA Sports FC 26"
+            rules="Sistem: Setengah kompetisi, Best of 1 (no extra time, no penalty). Menang = 3 poin, Imbang = 1 poin, Kalah = 0 poin. Jika poin sama, ditentukan selisih gol, lalu tie break match (ada extra time, ada penalti)."
+            rounds={data.fc26.rounds}
+            standings={fcStand}
+            tiebreaks={data.fc26.tiebreaks}
+            onGenerate={() => genSchedule("fc26")}
+            onScore={setFcScore}
+            onAddTiebreak={(a, b) => addTiebreak("fc26", a, b)}
+            onSetTiebreakWinner={(i, w) => setTiebreakWinner("fc26", i, w)}
+            shuffling={shufflingKind === "fc26"}
+            genId={genId.fc26}
+            readOnly={!isPanitia}
+          />
+        )}
+
+        {tab === "ctr" && (
+          <CtrTab
+            rounds={data.ctr.rounds}
+            standings={ctrStand}
+            tiebreaks={data.ctr.tiebreaks}
+            onGenerate={() => genSchedule("ctr")}
+            onRace={setCtrRace}
+            onAddTiebreak={(a, b) => addTiebreak("ctr", a, b)}
+            onSetTiebreakWinner={(i, w) => setTiebreakWinner("ctr", i, w)}
+            shuffling={shufflingKind === "ctr"}
+            genId={genId.ctr}
+            readOnly={!isPanitia}
+          />
+        )}
+
+        {tab === "stumble" && (
+          <StumbleTab games={data.stumble.games} standings={sgStand} onSetRank={setStumbleRank} readOnly={!isPanitia} />
+        )}
+      </div>
+
+      <div className="max-w-6xl mx-auto px-4 pb-10 text-center text-[11px] text-slate-600">
+        {isPanitia
+          ? "Mode Panitia aktif di perangkat ini — semua perubahan otomatis tersimpan & tersinkron ke semua perangkat lain."
+          : "Mode Penonton — data ter-update otomatis secara berkala. Panitia dapat masuk lewat tombol \"Masuk Panitia\" di kanan atas untuk mengedit skor."}
+      </div>
+
+      {showLogin && (
+        <PanitiaLoginModal
+          onSubmit={handlePanitiaLogin}
+          onClose={() => setShowLogin(false)}
+          error={loginError}
+        />
+      )}
+    </div>
+  );
+}
+
+function SectionCard({ title, children, accent = "slate" }) {
+  return (
+    <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+      <h3 className="text-sm font-black uppercase tracking-wide text-slate-200 mb-3">{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function PodiumRow({ rank, team, sub }) {
+  const medals = { 1: "🥇", 2: "🥈", 3: "🥉" };
+  return (
+    <div className="flex items-center gap-3 py-1.5">
+      <span className="w-5 text-center">{medals[rank] || rank}</span>
+      <Pill team={team} />
+      {sub && <span className="text-xs text-slate-500">{sub}</span>}
+    </div>
+  );
+}
+
+function Overview({ mlD, fcStand, ctrStand, sgStand }) {
+  return (
+    <div className="grid md:grid-cols-2 gap-4">
+      <SectionCard title="🎮 Mobile Legends: Bang Bang">
+        {mlD.champion ? (
+          <div>
+            <PodiumRow rank={1} team={mlD.champion} />
+            <PodiumRow rank={2} team={mlD.runnerUp} />
+            <PodiumRow rank={3} team={mlD.thirdPlace} />
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500 italic">Bagan belum selesai — lihat tab Mobile Legends.</p>
+        )}
+      </SectionCard>
+
+      <SectionCard title="⚽ EA Sports FC 26">
+        {fcStand.some((t) => t.played > 0) ? (
+          fcStand.slice(0, 3).map((t, i) => <PodiumRow key={t.team} rank={i + 1} team={t.team} sub={`${t.pts} poin`} />)
+        ) : (
+          <p className="text-xs text-slate-500 italic">Belum ada pertandingan.</p>
+        )}
+      </SectionCard>
+
+      <SectionCard title="🏎️ Crash Team Racing">
+        {ctrStand.some((t) => t.played > 0) ? (
+          ctrStand.slice(0, 3).map((t, i) => <PodiumRow key={t.team} rank={i + 1} team={t.team} sub={`${t.pts} poin`} />)
+        ) : (
+          <p className="text-xs text-slate-500 italic">Belum ada pertandingan.</p>
+        )}
+      </SectionCard>
+
+      <SectionCard title="🤸 Stumble Guys">
+        {sgStand.some((t) => t.pts > 0) ? (
+          sgStand.slice(0, 3).map((t, i) => <PodiumRow key={t.team} rank={i + 1} team={t.team} sub={`${t.pts} poin`} />)
+        ) : (
+          <p className="text-xs text-slate-500 italic">Belum ada hasil diinput.</p>
+        )}
+      </SectionCard>
+    </div>
+  );
+}
+
+const ML_BYE_LABEL = "Tim C";
+const ML_POSITION_LABELS = ["Tim A", "Tim B", "Tim D"];
+
+function MLLiveDraw({ data, onCommitBye, onCommitPairing, onSetPending, readOnly }) {
+  const pending = data.pending || [];
+  const bracketReady = !!(data.m1 && data.m2);
+
+  if (bracketReady) return null;
+
+  let stage = "bye";
+  let pool = SUBDITS;
+  let stageLabel = `Mengundi ${ML_BYE_LABEL} (langsung lolos ke Upper Bracket Ronde 2)`;
+  let spinLabelShort = ML_BYE_LABEL;
+
+  if (data.byeTeam) {
+    pool = SUBDITS.filter((s) => s !== data.byeTeam && !pending.includes(s));
+    stage = `slot${pending.length}`;
+    stageLabel = `Mengundi ${ML_POSITION_LABELS[pending.length]}`;
+    spinLabelShort = ML_POSITION_LABELS[pending.length];
+  }
+
+  const handleFinish = (winner) => {
+    if (stage === "bye") {
+      onCommitBye(winner);
+      return;
+    }
+    const newPending = [...pending, winner];
+    if (newPending.length === 3) {
+      const last = SUBDITS.filter((s) => s !== data.byeTeam && !newPending.includes(s))[0];
+      onCommitPairing([...newPending, last]);
+    } else {
+      onSetPending(newPending);
+    }
+  };
+
+  const timeline = [
+    { label: ML_BYE_LABEL, value: data.byeTeam },
+    { label: "Tim A", value: pending[0] },
+    { label: "Tim B", value: pending[1] },
+    { label: "Tim D", value: pending[2] },
+  ];
+
+  return (
+    <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5 mb-8">
+      <div className="text-xs font-black uppercase tracking-wide text-rose-300 mb-4">🎡 Undian Langsung Bagan Mobile Legends</div>
+      <div className="grid md:grid-cols-[auto_1fr] gap-6 items-center">
+        <SpinWheel key={stage} options={pool} onFinish={handleFinish} spinLabel={`Putar untuk: ${spinLabelShort}`} disabled={readOnly} />
+        <div>
+          <p className="text-sm text-slate-300 mb-3">{stageLabel}</p>
+          <div className="space-y-1.5">
+            {timeline.map((t) => (
+              <div key={t.label} className="flex items-center gap-2 text-xs bg-slate-800/50 rounded px-2.5 py-1.5">
+                <span className="w-28 text-slate-500 font-bold">{t.label}</span>
+                <Pill team={t.value} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MLTab({ data, mlD, onCommitBye, onCommitPairing, onReset, onScore, onSetPending, readOnly }) {
+  const bracketReady = !!(data.m1 && data.m2);
+  const scores = data.scores || {};
+  return (
+    <div>
+      <div className="flex flex-wrap gap-2 mb-6">
+        {!readOnly && (
+          <button onClick={onReset} className="px-4 py-2 rounded-lg border border-slate-700 text-slate-400 text-xs font-bold hover:bg-slate-800">
+            🔁 Ulangi Undian dari Awal
+          </button>
+        )}
+      </div>
+
+      <MLLiveDraw data={data} onCommitBye={onCommitBye} onCommitPairing={onCommitPairing} onSetPending={onSetPending} readOnly={readOnly} />
+
+      {data.byeTeam && bracketReady && (
+        <div className="mb-4 text-sm text-slate-300">
+          Tim C (langsung lolos babak 1): <Pill team={data.byeTeam} /> <span className="text-slate-500">(langsung ke Upper Bracket Ronde 2)</span>
+        </div>
+      )}
+
+      {bracketReady && !readOnly && (
+        <p className="text-xs text-slate-500 mb-4 max-w-2xl">
+          Setiap match Best of 3 (BO3). Klik tombol <span className="text-amber-300 font-bold">+</span> pada subdit yang memenangkan satu game; skor otomatis dikunci begitu salah satu unggul 2 game (misal 2-1). Klik <span className="font-bold">−</span> untuk mengoreksi jika salah input.
+        </p>
+      )}
+
+      <div className="space-y-8 overflow-x-auto pb-4">
+        <div>
+          <div className="text-xs font-black uppercase text-emerald-400 mb-2">Upper Bracket</div>
+          <div className="flex gap-4 items-center">
+            <div className="flex flex-col justify-center">
+              <MLMatchBox title="Tim A vs Tim B" teams={mlD.m1Teams} score={scores.m1} winner={mlD.m1Winner} onScore={(side, d) => onScore("m1", side, d)} readOnly={readOnly} />
+            </div>
+            <div className="flex flex-col gap-3">
+              <MLMatchBox title="Tim D vs Tim E" teams={mlD.m2Teams} score={scores.m2} winner={mlD.m2Winner} onScore={(side, d) => onScore("m2", side, d)} readOnly={readOnly} />
+              <MLMatchBox title="Tim C vs Menang (A vs B)" teams={mlD.maTeams} score={scores.ma} winner={mlD.maWinner} onScore={(side, d) => onScore("ma", side, d)} readOnly={readOnly} />
+            </div>
+            <MLMatchBox title="Juara Upper Bracket" teams={mlD.m3Teams} score={scores.m3} winner={mlD.m3Winner} onScore={(side, d) => onScore("m3", side, d)} readOnly={readOnly} />
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-black uppercase text-orange-400 mb-2">Lower Bracket</div>
+          <div className="flex gap-4 items-center">
+            <MLMatchBox title="Kalah (A vs B) vs Kalah (D vs E)" teams={mlD.lb1Teams} score={scores.lb1} winner={mlD.lb1Winner} onScore={(side, d) => onScore("lb1", side, d)} readOnly={readOnly} />
+            <MLMatchBox title="Juara Lower Bracket" teams={mlD.lb2Teams} score={scores.lb2} winner={mlD.lb2Winner} onScore={(side, d) => onScore("lb2", side, d)} readOnly={readOnly} />
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-black uppercase text-amber-400 mb-2">Grand Final</div>
+          <div className="flex gap-4 items-center">
+            <MLMatchBox title="Grand Final" teams={mlD.gfTeams} score={scores.gf} winner={mlD.gfWinner} onScore={(side, d) => onScore("gf", side, d)} readOnly={readOnly} />
+            {mlD.needsReset && (
+              <MLMatchBox title="Grand Final Reset (Bracket Reset)" teams={mlD.gfResetTeams} score={scores.gfReset} winner={mlD.gfResetWinner} onScore={(side, d) => onScore("gfReset", side, d)} readOnly={readOnly} />
+            )}
+          </div>
+        </div>
+      </div>
+
+      {mlD.champion && (
+        <div className="mt-6 bg-amber-500/10 border border-amber-500/40 rounded-xl p-4">
+          <PodiumRow rank={1} team={mlD.champion} />
+          <PodiumRow rank={2} team={mlD.runnerUp} />
+          <PodiumRow rank={3} team={mlD.thirdPlace} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RoundRobinTab({ title, rules, rounds, standings, tiebreaks, onGenerate, onScore, onAddTiebreak, onSetTiebreakWinner, shuffling, genId, readOnly }) {
+  return (
+    <div>
+      <p className="text-xs text-slate-500 mb-4 max-w-2xl">{rules}</p>
+      {!readOnly && (
+        <button
+          onClick={onGenerate}
+          disabled={shuffling}
+          className="px-4 py-2 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30 mb-6 disabled:opacity-50 disabled:cursor-default"
+        >
+          {shuffling ? "🎲 Mengacak..." : rounds ? "🎲 Acak Ulang Jadwal" : "🎲 Acak Jadwal Pertandingan"}
+        </button>
+      )}
+
+      {shuffling && <ShuffleOverlay label="Menyusun jadwal EA Sports FC 26..." />}
+
+      {!shuffling && rounds && (
+        <div key={genId} className="grid lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-4">
+            {rounds.map((r, rIdx) => (
+              <div key={r.round} className="dip-anim-fade-up" style={{ animationDelay: `${rIdx * 90}ms` }}>
+                <div className="text-xs font-bold uppercase text-slate-500 mb-1.5">Ronde {r.round}</div>
+                <div className="space-y-1.5">
+                  {r.matches.map((m) => (
+                    <div key={m.id} className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
+                      <Pill team={m.a} />
+                      {readOnly ? (
+                        <span className="w-12 text-center text-sm text-slate-300 tabular-nums">{m.scoreA ?? "-"}</span>
+                      ) : (
+                        <input
+                          type="number" min="0" value={m.scoreA ?? ""} placeholder="-"
+                          onChange={(e) => onScore(m.id, "scoreA", e.target.value)}
+                          className="w-12 bg-slate-800 border border-slate-700 rounded text-center text-sm py-1"
+                        />
+                      )}
+                      <span className="text-slate-600 text-xs">vs</span>
+                      {readOnly ? (
+                        <span className="w-12 text-center text-sm text-slate-300 tabular-nums">{m.scoreB ?? "-"}</span>
+                      ) : (
+                        <input
+                          type="number" min="0" value={m.scoreB ?? ""} placeholder="-"
+                          onChange={(e) => onScore(m.id, "scoreB", e.target.value)}
+                          className="w-12 bg-slate-800 border border-slate-700 rounded text-center text-sm py-1"
+                        />
+                      )}
+                      <Pill team={m.b} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <TieBreakEditor tiebreaks={tiebreaks} onAdd={onAddTiebreak} onSetWinner={onSetTiebreakWinner} label="Tie Break Match (poin & selisih gol sama)" readOnly={readOnly} />
+          </div>
+
+          <div className="dip-anim-fade-up" style={{ animationDelay: `${rounds.length * 90 + 80}ms` }}>
+            <div className="text-xs font-bold uppercase text-slate-500 mb-1.5">Klasemen</div>
+            <StandingsTable rows={standings} type="fc" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CtrTab({ rounds, standings, tiebreaks, onGenerate, onRace, onAddTiebreak, onSetTiebreakWinner, shuffling, genId, readOnly }) {
+  return (
+    <div>
+      <p className="text-xs text-slate-500 mb-4 max-w-2xl">
+        Sistem: Setengah kompetisi, Best of 3 per pertandingan. Menang = 1 poin, Kalah = 0 poin.
+      </p>
+      {!readOnly && (
+        <button
+          onClick={onGenerate}
+          disabled={shuffling}
+          className="px-4 py-2 rounded-lg bg-orange-500/20 border border-orange-500/50 text-orange-300 text-xs font-bold hover:bg-orange-500/30 mb-6 disabled:opacity-50 disabled:cursor-default"
+        >
+          {shuffling ? "🎲 Mengacak..." : rounds ? "🎲 Acak Ulang Jadwal" : "🎲 Acak Jadwal Pertandingan"}
+        </button>
+      )}
+
+      {shuffling && <ShuffleOverlay label="Menyusun jadwal Crash Team Racing..." />}
+
+      {!shuffling && rounds && (
+        <div key={genId} className="grid lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-4">
+            {rounds.map((r, rIdx) => (
+              <div key={r.round} className="dip-anim-fade-up" style={{ animationDelay: `${rIdx * 90}ms` }}>
+                <div className="text-xs font-bold uppercase text-slate-500 mb-1.5">Ronde {r.round}</div>
+                <div className="space-y-1.5">
+                  {r.matches.map((m) => {
+                    const winner = ctrMatchWinner(m.races);
+                    return (
+                      <div key={m.id} className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
+                        <div className="flex items-center gap-2 mb-1.5">
+                          <Pill team={m.a} /><span className="text-slate-600 text-xs">vs</span><Pill team={m.b} />
+                          {winner && <span className="ml-auto text-xs font-bold text-emerald-400">Menang: {winner === "a" ? m.a : m.b}</span>}
+                        </div>
+                        <div className="flex gap-2">
+                          {[0, 1, 2].map((i) => (
+                            readOnly ? (
+                              <span key={i} className="bg-slate-800/60 border border-slate-700 rounded text-xs px-1.5 py-1 text-slate-400">
+                                Race {i + 1}: {m.races[i] ? (m.races[i] === "a" ? m.a : m.b) : "-"}
+                              </span>
+                            ) : (
+                              <select
+                                key={i}
+                                value={m.races[i] || ""}
+                                onChange={(e) => onRace(m.id, i, e.target.value)}
+                                className="bg-slate-800 border border-slate-700 rounded text-xs px-1.5 py-1"
+                              >
+                                <option value="">Race {i + 1}</option>
+                                <option value="a">{m.a} menang</option>
+                                <option value="b">{m.b} menang</option>
+                              </select>
+                            )
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            <TieBreakEditor tiebreaks={tiebreaks} onAdd={onAddTiebreak} onSetWinner={onSetTiebreakWinner} label="Tie Break (poin sama)" readOnly={readOnly} />
+          </div>
+
+          <div className="dip-anim-fade-up" style={{ animationDelay: `${rounds.length * 90 + 80}ms` }}>
+            <div className="text-xs font-bold uppercase text-slate-500 mb-1.5">Klasemen</div>
+            <StandingsTable rows={standings} type="ctr" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StandingsTable({ rows, type }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
+        <thead className="bg-slate-800/60 text-slate-400">
+          <tr>
+            <th className="px-2 py-2 text-left">Subdit</th>
+            <th className="px-2 py-2">M</th>
+            <th className="px-2 py-2">W</th>
+            {type === "fc" && <th className="px-2 py-2">D</th>}
+            <th className="px-2 py-2">L</th>
+            {type === "fc" && <th className="px-2 py-2">SG</th>}
+            <th className="px-2 py-2">Pts</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.team} className={`border-t border-slate-800 ${i < 3 ? "bg-amber-500/5" : ""}`}>
+              <td className="px-2 py-1.5"><Pill team={r.team} /></td>
+              <td className="px-2 py-1.5 text-center text-slate-400">{r.played}</td>
+              <td className="px-2 py-1.5 text-center text-slate-400">{r.w}</td>
+              {type === "fc" && <td className="px-2 py-1.5 text-center text-slate-400">{r.d}</td>}
+              <td className="px-2 py-1.5 text-center text-slate-400">{r.l}</td>
+              {type === "fc" && <td className="px-2 py-1.5 text-center text-slate-400">{r.gf - r.ga >= 0 ? "+" : ""}{r.gf - r.ga}</td>}
+              <td className="px-2 py-1.5 text-center font-black text-amber-300">{r.pts}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StumbleTab({ games, standings, onSetRank, readOnly }) {
+  return (
+    <div className="grid lg:grid-cols-3 gap-6">
+      <div className="lg:col-span-2 space-y-5">
+        <p className="text-xs text-slate-500 max-w-2xl">
+          Input subdit yang menempati tiap posisi rank akhir (hasil akumulasi 5 ronde) untuk setiap game. Poin: rank 1-10 = 10,9,8,7,6,5,4,3,2,1. Rank 11 dst = 0 poin, tidak perlu diinput.
+        </p>
+        {games.map((g, gIdx) => (
+          <div key={gIdx} className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+            <div className="text-sm font-black uppercase text-violet-300 mb-3">{g.name}</div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {Array.from({ length: 10 }, (_, i) => i + 1).map((rank) => (
+                <div key={rank} className="flex flex-col gap-1">
+                  <label className="text-[10px] text-slate-500 font-bold">
+                    Rank {rank} <span className="text-slate-600">({POINTS_TABLE[rank]} pts)</span>
+                  </label>
+                  {readOnly ? (
+                    <div className="bg-slate-800/60 border border-slate-700 rounded px-1.5 py-1 text-xs min-h-[26px] flex items-center">
+                      {g.ranks[rank] ? <Pill team={g.ranks[rank]} /> : <span className="text-slate-600 italic">-</span>}
+                    </div>
+                  ) : (
+                    <select
+                      value={g.ranks[rank] || ""}
+                      onChange={(e) => onSetRank(gIdx, rank, e.target.value)}
+                      className="bg-slate-800 border border-slate-700 rounded px-1.5 py-1 text-xs"
+                    >
+                      <option value="">-</option>
+                      {SUBDITS.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div>
+        <div className="text-xs font-bold uppercase text-slate-500 mb-1.5">Total Poin Akumulasi</div>
+        <table className="w-full text-xs bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
+          <thead className="bg-slate-800/60 text-slate-400">
+            <tr><th className="px-2 py-2 text-left">Subdit</th><th className="px-2 py-2">Poin</th></tr>
+          </thead>
+          <tbody>
+            {standings.map((r, i) => (
+              <tr key={r.team} className={`border-t border-slate-800 ${i < 3 ? "bg-amber-500/5" : ""}`}>
+                <td className="px-2 py-1.5"><Pill team={r.team} /></td>
+                <td className="px-2 py-1.5 text-center font-black text-amber-300">{r.pts}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
