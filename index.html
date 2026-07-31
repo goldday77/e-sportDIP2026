@@ -152,11 +152,15 @@ function circleMethod(teamsIn) {
 }
 
 function makeSchedule(kind) {
-  const rounds = circleMethod(shuffle(SUBDITS));
+  // Struktur ronde & jumlah pertandingan tetap dibuat otomatis (round-robin),
+  // tapi slot tim SENGAJA dikosongkan (a/b: null) -- TIDAK diacak. Panitia
+  // yang mengisi tim untuk tiap match secara manual, menyesuaikan hasil
+  // undian yang sudah dilakukan saat Technical Meeting.
+  const rounds = circleMethod(SUBDITS);
   return rounds.map((matches, rIdx) => ({
     round: rIdx + 1,
     matches: matches.map((m, mIdx) => {
-      const base = { id: `${kind}-r${rIdx + 1}m${mIdx + 1}`, a: m.a, b: m.b };
+      const base = { id: `${kind}-r${rIdx + 1}m${mIdx + 1}`, a: null, b: null };
       return kind === "fc26"
         ? { ...base, scoreA: null, scoreB: null }
         : { ...base, races: [null, null, null] };
@@ -187,6 +191,10 @@ function hasAnyScoreFc(rounds) {
 }
 function hasAnyRaceCtr(rounds) {
   return !!rounds && rounds.some((r) => r.matches.some((m) => (m.races || []).some((x) => x != null)));
+}
+
+function hasAnyTeams(rounds) {
+  return !!rounds && rounds.some((r) => r.matches.some((m) => m.a || m.b));
 }
 
 function fc26Standings(rounds, tiebreaks) {
@@ -322,25 +330,28 @@ function getMLDerived(ml) {
   const maLoser = maWinner ? (maWinner === maTeams.a ? maTeams.b : maTeams.a) : null;
   const m3Teams = { a: maWinner || null, b: m2Winner || null };
   const m3Winner = winnerFromScore(scores, "m3", m3Teams);
+  const m3Loser = m3Winner ? (m3Winner === m3Teams.a ? m3Teams.b : m3Teams.a) : null;
   const lb1Teams = { a: m1Loser || null, b: m2Loser || null };
   const lb1Winner = winnerFromScore(scores, "lb1", lb1Teams);
   const lb2Teams = { a: lb1Winner || null, b: maLoser || null };
   const lb2Winner = winnerFromScore(scores, "lb2", lb2Teams);
-  const lb2Loser = lb2Winner ? (lb2Winner === lb2Teams.a ? lb2Teams.b : lb2Teams.a) : null;
-  const gfTeams = { a: m3Winner || null, b: lb2Winner || null };
+  const lb3Teams = { a: lb2Winner || null, b: m3Loser || null };
+  const lb3Winner = winnerFromScore(scores, "lb3", lb3Teams);
+  const gfTeams = { a: m3Winner || null, b: lb3Winner || null };
   const gfWinner = winnerFromScore(scores, "gf", gfTeams);
-  const needsReset = !!(gfWinner && lb2Winner && gfWinner === lb2Winner);
-  const gfResetTeams = needsReset ? { a: m3Winner, b: lb2Winner } : null;
+  const needsReset = !!(gfWinner && lb3Winner && gfWinner === lb3Winner);
+  const gfResetTeams = needsReset ? { a: m3Winner, b: lb3Winner } : null;
   const gfResetWinner = winnerFromScore(scores, "gfReset", gfResetTeams);
   const champion = gfWinner ? (gfWinner === m3Winner ? m3Winner : gfResetWinner || null) : null;
-  const runnerUp = champion ? (champion === m3Winner ? lb2Winner : m3Winner) : null;
+  const runnerUp = champion ? (champion === m3Winner ? lb3Winner : m3Winner) : null;
   return {
     m1, m2, m1Teams, m2Teams, byeTeam, scores,
     m1Winner, m1Loser, m2Winner, m2Loser,
-    maTeams, maWinner, maLoser, m3Teams, m3Winner,
-    lb1Teams, lb1Winner, lb2Teams, lb2Winner, lb2Loser,
+    maTeams, maWinner, maLoser, m3Teams, m3Winner, m3Loser,
+    lb1Teams, lb1Winner, lb2Teams, lb2Winner,
+    lb3Teams, lb3Winner,
     gfTeams, gfWinner, needsReset, gfResetTeams, gfResetWinner,
-    champion, runnerUp, thirdPlace: lb2Loser,
+    champion, runnerUp, thirdPlace: lb3Winner ? (champion === m3Winner ? null : null) : null,
   };
 }
 
@@ -372,6 +383,23 @@ function Pill({ team }) {
     <span className={`inline-block px-2 py-0.5 rounded border text-xs font-bold ${SUBDIT_STYLE[team] || "bg-slate-700 text-slate-300 border-slate-600"}`}>
       {team}
     </span>
+  );
+}
+
+// Dropdown untuk memilih tim secara manual pada satu slot pertandingan
+// (dipakai panitia untuk menyesuaikan jadwal FC26 & CTR dengan hasil
+// Technical Meeting). Saat readOnly (mode penonton), tampil sebagai Pill biasa.
+function TeamSelect({ value, onChange, readOnly }) {
+  if (readOnly) return <Pill team={value} />;
+  return (
+    <select
+      value={value || ""}
+      onChange={(e) => onChange(e.target.value || null)}
+      className="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs font-bold text-slate-200"
+    >
+      <option value="">- pilih tim -</option>
+      {SUBDITS.map((s) => <option key={s} value={s}>{s}</option>)}
+    </select>
   );
 }
 
@@ -447,6 +475,141 @@ function MLMatchBox({ title, teams, score, winner, onScore, readOnly }) {
   );
 }
 
+function BracketColHeader({ children, accent = "slate" }) {
+  const accentMap = {
+    slate: "bg-slate-800 text-slate-100",
+    orange: "bg-orange-900/60 text-orange-200",
+    amber: "bg-amber-900/50 text-amber-200",
+  };
+  return (
+    <div className={`${accentMap[accent] || accentMap.slate} text-[11px] font-black uppercase tracking-wider text-center py-2 rounded-md mb-4`}>
+      {children}
+    </div>
+  );
+}
+
+// Menggambar garis penghubung antar kolom bracket menggunakan SVG.
+// type: "single-top" (1 sumber -> slot atas tujuan), "single-bottom" (1 sumber -> slot bawah tujuan),
+// "straight" (1 sumber -> 1 tujuan, sejajar tengah), "merge" (2 sumber atas+bawah -> 1 tujuan tengah)
+function BracketConnector({ type = "straight", label }) {
+  let paths = [];
+  if (type === "merge") {
+    paths = ["M0,25 H20 V50 H40", "M0,75 H20 V50"];
+  } else if (type === "single-top") {
+    paths = ["M0,50 H20 V25 H40"];
+  } else if (type === "single-bottom") {
+    paths = ["M0,50 H20 V75 H40"];
+  } else {
+    paths = ["M0,50 H40"];
+  }
+  return (
+    <div className="relative w-10 h-full min-h-[70px] flex items-center shrink-0">
+      <svg viewBox="0 0 40 100" preserveAspectRatio="none" className="w-full h-full">
+        {paths.map((d, i) => (
+          <path key={i} d={d} fill="none" stroke="#475569" strokeWidth="2" strokeLinecap="round" />
+        ))}
+      </svg>
+      {label && (
+        <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-800 border border-slate-600 text-[9px] font-black text-slate-400 flex items-center justify-center">
+          {label}
+        </span>
+      )}
+    </div>
+  );
+}
+
+// Bagan Upper Bracket Mobile Legends: Round 1 -> Round 2 -> Semifinal -> Grand Final,
+// disusun berkolom dengan garis penghubung menyerupai bracket standar (mudah dibaca saat live event).
+function MLUpperBracket({ mlD, scores, onScore, readOnly }) {
+  const mkBox = (title, key, teams, winner) => (
+    <MLMatchBox
+      title={title}
+      teams={teams}
+      score={scores[key]}
+      winner={winner}
+      onScore={(side, d) => onScore(key, side, d)}
+      readOnly={readOnly}
+    />
+  );
+  return (
+    <div>
+      <div className="text-xs font-black uppercase text-emerald-400 mb-2">Upper Bracket</div>
+      <div className="grid min-w-[1000px]" style={{ gridTemplateColumns: "224px 40px 224px 40px 224px 40px 224px" }}>
+        <BracketColHeader>Round 1</BracketColHeader>
+        <div />
+        <BracketColHeader>Round 2</BracketColHeader>
+        <div />
+        <BracketColHeader>Semifinal</BracketColHeader>
+        <div />
+        <BracketColHeader accent="amber">Grand Final</BracketColHeader>
+
+        <div className="flex flex-col justify-center">
+          {mkBox("Match 1 — Tim A vs Tim B", "m1", mlD.m1Teams, mlD.m1Winner)}
+        </div>
+        <BracketConnector type="single-top" label="3" />
+
+        <div className="flex flex-col justify-between gap-6">
+          {mkBox("Match 3 — Tim C vs Menang M1", "ma", mlD.maTeams, mlD.maWinner)}
+          {mkBox("Match 2 — Tim D vs Tim E", "m2", mlD.m2Teams, mlD.m2Winner)}
+        </div>
+        <BracketConnector type="merge" label="6" />
+
+        <div className="flex flex-col justify-center">
+          {mkBox("Match 6 — Semifinal", "m3", mlD.m3Teams, mlD.m3Winner)}
+        </div>
+        <BracketConnector type="straight" label="8" />
+
+        <div className="flex flex-col justify-center gap-3">
+          {mkBox("Match 8 — Grandfinal", "gf", mlD.gfTeams, mlD.gfWinner)}
+          {mlD.needsReset && mkBox("Grandfinal Reset", "gfReset", mlD.gfResetTeams, mlD.gfResetWinner)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Bagan Lower Bracket (Losers Bracket) Mobile Legends: Losers R1 -> R2 -> R3,
+// pemenang R3 melaju ke Grand Final di Upper Bracket.
+function MLLowerBracket({ mlD, scores, onScore, readOnly }) {
+  const mkBox = (title, key, teams, winner) => (
+    <MLMatchBox
+      title={title}
+      teams={teams}
+      score={scores[key]}
+      winner={winner}
+      onScore={(side, d) => onScore(key, side, d)}
+      readOnly={readOnly}
+    />
+  );
+  return (
+    <div>
+      <div className="text-xs font-black uppercase text-orange-400 mb-2">Lower Bracket</div>
+      <div className="grid min-w-[760px]" style={{ gridTemplateColumns: "224px 40px 224px 40px 224px" }}>
+        <BracketColHeader accent="orange">Losers Round 1</BracketColHeader>
+        <div />
+        <BracketColHeader accent="orange">Losers Round 2</BracketColHeader>
+        <div />
+        <BracketColHeader accent="orange">Losers Round 3</BracketColHeader>
+
+        <div className="flex flex-col justify-center">
+          {mkBox("Match 4 — Losers R1 (Kalah M2 vs Kalah M1)", "lb1", mlD.lb1Teams, mlD.lb1Winner)}
+        </div>
+        <BracketConnector type="straight" label="5" />
+
+        <div className="flex flex-col justify-center">
+          {mkBox("Match 5 — Losers R2 (Kalah M3 vs Menang M4)", "lb2", mlD.lb2Teams, mlD.lb2Winner)}
+        </div>
+        <BracketConnector type="straight" label="7" />
+
+        <div className="flex flex-col justify-center">
+          {mkBox("Match 7 — Final Lower Bracket (Kalah M6 vs Menang M5)", "lb3", mlD.lb3Teams, mlD.lb3Winner)}
+        </div>
+      </div>
+      <p className="text-[11px] text-slate-600 italic mt-2">Pemenang Match 7 melaju ke Grandfinal (Match 8) melawan pemenang Semifinal Upper Bracket.</p>
+    </div>
+  );
+}
+
 function TieBreakEditor({ tiebreaks, onAdd, onSetWinner, label, readOnly }) {
   const [a, setA] = useState(SUBDITS[0]);
   const [b, setB] = useState(SUBDITS[1]);
@@ -493,97 +656,6 @@ function TieBreakEditor({ tiebreaks, onAdd, onSetWinner, label, readOnly }) {
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-function polarPoint(cx, cy, r, angleDeg) {
-  const rad = (angleDeg * Math.PI) / 180;
-  return { x: cx + r * Math.sin(rad), y: cy - r * Math.cos(rad) };
-}
-function arcPath(cx, cy, r, a0, a1) {
-  const p0 = polarPoint(cx, cy, r, a0);
-  const p1 = polarPoint(cx, cy, r, a1);
-  const large = a1 - a0 > 180 ? 1 : 0;
-  return `M ${cx} ${cy} L ${p0.x} ${p0.y} A ${r} ${r} 0 ${large} 1 ${p1.x} ${p1.y} Z`;
-}
-
-function SpinWheel({ options, onFinish, spinLabel, disabled }) {
-  const [rotation, setRotation] = useState(0);
-  const [spinning, setSpinning] = useState(false);
-  const size = 260;
-  const cx = size / 2;
-  const cy = size / 2;
-  const r = size / 2 - 6;
-  const segAngle = 360 / options.length;
-
-  const handleSpin = () => {
-    if (disabled || spinning || options.length === 0) return;
-    const winnerIndex = Math.floor(Math.random() * options.length);
-    const currentMod = ((rotation % 360) + 360) % 360;
-    const desiredMod = (360 - (winnerIndex * segAngle + segAngle / 2) + 360) % 360;
-    let diff = desiredMod - currentMod;
-    if (diff < 0) diff += 360;
-    const extraSpins = 5 + Math.floor(Math.random() * 3);
-    const target = rotation + extraSpins * 360 + diff;
-    setSpinning(true);
-    setRotation(target);
-    setTimeout(() => {
-      setSpinning(false);
-      onFinish(options[winnerIndex]);
-    }, 4200);
-  };
-
-  return (
-    <div className="flex flex-col items-center gap-4">
-      <div className="relative" style={{ width: size, height: size }}>
-        <div
-          className="absolute left-1/2 -top-1 z-10"
-          style={{ transform: "translateX(-50%)", width: 0, height: 0, borderLeft: "10px solid transparent", borderRight: "10px solid transparent", borderTop: "18px solid #fbbf24" }}
-        />
-        <svg
-          width={size}
-          height={size}
-          viewBox={`0 0 ${size} ${size}`}
-          style={{
-            transform: `rotate(${rotation}deg)`,
-            transition: spinning ? "transform 4.2s cubic-bezier(0.13,0.6,0.1,1)" : "none",
-          }}
-        >
-          <circle cx={cx} cy={cy} r={r + 3} fill="#0f172a" stroke="#334155" strokeWidth="2" />
-          {options.map((opt, i) => {
-            const a0 = i * segAngle;
-            const a1 = (i + 1) * segAngle;
-            const mid = a0 + segAngle / 2;
-            const labelPos = polarPoint(cx, cy, r * 0.62, mid);
-            return (
-              <g key={opt + i}>
-                <path d={arcPath(cx, cy, r, a0, a1)} fill={SUBDIT_HEX[opt] || "#475569"} stroke="#0f172a" strokeWidth="2" />
-                <text
-                  x={labelPos.x}
-                  y={labelPos.y}
-                  fill="#0f172a"
-                  fontSize="13"
-                  fontWeight="800"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  transform={`rotate(${mid}, ${labelPos.x}, ${labelPos.y})`}
-                >
-                  {opt}
-                </text>
-              </g>
-            );
-          })}
-          <circle cx={cx} cy={cy} r={20} fill="#1e293b" stroke="#fbbf24" strokeWidth="2" />
-        </svg>
-      </div>
-      <button
-        onClick={handleSpin}
-        disabled={spinning || disabled}
-        className="px-6 py-2.5 rounded-lg bg-amber-500 text-slate-950 text-sm font-black uppercase hover:bg-amber-400 disabled:opacity-50 shadow-lg shadow-amber-500/20"
-      >
-        {spinning ? "Memutar..." : disabled ? "🔒 Khusus Panitia" : spinLabel || "🎡 Putar!"}
-      </button>
     </div>
   );
 }
@@ -636,7 +708,6 @@ function App() {
   const [lastSaved, setLastSaved] = useState(null);
   const [tab, setTab] = useState("overview");
   const [toast, setToast] = useState("");
-  const [shufflingKind, setShufflingKind] = useState(null); // "fc26" | "ctr" | null
   const [genId, setGenId] = useState({ fc26: 0, ctr: 0 });
   const [role, setRole] = useState("viewer"); // "viewer" | "panitia" — hanya berlaku di perangkat ini
   const [showLogin, setShowLogin] = useState(false);
@@ -769,31 +840,31 @@ function App() {
   const mlD = getMLDerived(data.ml);
 
   // ---- ML actions ----
-  const commitBye = (team) => {
-    update((d) => { d.ml = { byeTeam: team, m1: null, m2: null, scores: {}, pending: [] }; });
-  };
-  const setMLPending = (pending) => {
-    update((d) => { d.ml.pending = pending; });
-  };
-  const commitPairing = (order) => {
+  // Susunan awal bracket (Tim A/B/C/D/E) diinput manual oleh panitia sesuai
+  // hasil undian yang sudah dilakukan saat Technical Meeting.
+  const commitManualBracket = (byeTeam, teamA, teamB, teamD, teamE) => {
     update((d) => {
-      d.ml.m1 = { a: order[0], b: order[1] };
-      d.ml.m2 = { a: order[2], b: order[3] };
-      d.ml.scores = {};
-      d.ml.pending = [];
+      d.ml = {
+        byeTeam,
+        m1: { a: teamA, b: teamB },
+        m2: { a: teamD, b: teamE },
+        scores: {},
+        pending: [],
+      };
     });
   };
   const resetML = () => {
-    if (!window.confirm("Reset total bagan Mobile Legends?")) return;
+    if (!window.confirm("Atur ulang susunan tim & hapus semua skor Mobile Legends?")) return;
     update((d) => { d.ml = { byeTeam: null, m1: null, m2: null, scores: {}, pending: [] }; });
   };
   const CLEAR_MAP = {
-    m1: ["ma", "m3", "lb1", "lb2", "gf", "gfReset"],
-    m2: ["m3", "lb1", "lb2", "gf", "gfReset"],
-    ma: ["m3", "lb2", "gf", "gfReset"],
-    m3: ["gf", "gfReset"],
-    lb1: ["lb2", "gf", "gfReset"],
-    lb2: ["gf", "gfReset"],
+    m1: ["ma", "m3", "lb1", "lb2", "lb3", "gf", "gfReset"],
+    m2: ["m3", "lb1", "lb2", "lb3", "gf", "gfReset"],
+    ma: ["m3", "lb2", "lb3", "gf", "gfReset"],
+    m3: ["lb3", "gf", "gfReset"],
+    lb1: ["lb2", "lb3", "gf", "gfReset"],
+    lb2: ["lb3", "gf", "gfReset"],
+    lb3: ["gf", "gfReset"],
     gf: ["gfReset"],
     gfReset: [],
   };
@@ -813,19 +884,25 @@ function App() {
   };
 
   // ---- FC26 / CTR actions ----
+  // Jadwal (struktur ronde & jumlah match) dibuat otomatis, tapi tim untuk
+  // tiap match TIDAK diacak -- panitia memilih sendiri tim yang bertanding
+  // di tiap match lewat dropdown, disesuaikan dengan hasil Technical Meeting.
   const genSchedule = (kind) => {
     const rounds = data[kind].rounds;
     const played = kind === "fc26" ? hasAnyScoreFc(rounds) : hasAnyRaceCtr(rounds);
-    if (rounds && played) {
-      if (!window.confirm("Mengacak ulang jadwal akan menghapus semua skor yang sudah diinput. Lanjutkan?")) return;
+    const hasTeams = hasAnyTeams(rounds);
+    if (rounds && (played || hasTeams)) {
+      if (!window.confirm("Membuat ulang jadwal akan menghapus semua tim & skor yang sudah diinput. Lanjutkan?")) return;
     }
-    if (shufflingKind) return;
-    setShufflingKind(kind);
-    setTimeout(() => {
-      update((d) => { d[kind].rounds = makeSchedule(kind); });
-      setGenId((g) => ({ ...g, [kind]: g[kind] + 1 }));
-      setShufflingKind(null);
-    }, 1400);
+    update((d) => { d[kind].rounds = makeSchedule(kind); });
+    setGenId((g) => ({ ...g, [kind]: g[kind] + 1 }));
+  };
+  const setMatchTeam = (kind, matchId, slot, value) => {
+    update((d) => {
+      d[kind].rounds.forEach((r) => r.matches.forEach((m) => {
+        if (m.id === matchId) m[slot] = value || null;
+      }));
+    });
   };
   const setFcScore = (matchId, field, value) => {
     update((d) => {
@@ -866,7 +943,6 @@ function App() {
     if (mlD.champion) {
       lines.push(`🥇 Juara: ${mlD.champion}`);
       if (mlD.runnerUp) lines.push(`🥈 Runner-up: ${mlD.runnerUp}`);
-      if (mlD.thirdPlace) lines.push(`🥉 Juara 3: ${mlD.thirdPlace}`);
     } else {
       const s = data.ml.scores || {};
       const line = (label, teams, sc) => {
@@ -875,14 +951,15 @@ function App() {
         return `${label}: ${teams.a} ${scr.a}-${scr.b} ${teams.b}`;
       };
       [
-        line("Upper R1 (A vs B)", mlD.m1Teams, s.m1),
-        line("Upper R1 (D vs E)", mlD.m2Teams, s.m2),
-        line("Upper R2 (C vs Menang A/B)", mlD.maTeams, s.ma),
-        line("Juara Upper Bracket", mlD.m3Teams, s.m3),
-        line("Lower Bracket R1", mlD.lb1Teams, s.lb1),
-        line("Juara Lower Bracket", mlD.lb2Teams, s.lb2),
-        line("Grand Final", mlD.gfTeams, s.gf),
-        mlD.needsReset ? line("Grand Final Reset", mlD.gfResetTeams, s.gfReset) : null,
+        line("Match 1 (Tim A vs Tim B)", mlD.m1Teams, s.m1),
+        line("Match 2 (Tim D vs Tim E)", mlD.m2Teams, s.m2),
+        line("Match 3 (Tim C vs Menang Match 1)", mlD.maTeams, s.ma),
+        line("Match 4 - Losers R1 (Kalah M2 vs Kalah M1)", mlD.lb1Teams, s.lb1),
+        line("Match 5 - Losers R2 (Kalah M3 vs Menang M4)", mlD.lb2Teams, s.lb2),
+        line("Match 6 - Semifinal (Menang M3 vs Menang M2)", mlD.m3Teams, s.m3),
+        line("Match 7 - Final Lower Bracket (Kalah M6 vs Menang M5)", mlD.lb3Teams, s.lb3),
+        line("Match 8 - Grandfinal (Menang M6 vs Menang M7)", mlD.gfTeams, s.gf),
+        mlD.needsReset ? line("Grandfinal Reset", mlD.gfResetTeams, s.gfReset) : null,
       ].filter(Boolean).forEach((l) => lines.push(`• ${l}`));
       if (!mlD.m1Teams && !mlD.m2Teams) lines.push("Belum ada undian bracket.");
     }
@@ -1025,11 +1102,9 @@ function App() {
           <MLTab
             data={data.ml}
             mlD={mlD}
-            onCommitBye={commitBye}
-            onCommitPairing={commitPairing}
+            onCommitManual={commitManualBracket}
             onReset={resetML}
             onScore={setMLScore}
-            onSetPending={setMLPending}
             readOnly={!isPanitia}
           />
         )}
@@ -1044,9 +1119,9 @@ function App() {
             tiebreaks={data.fc26.tiebreaks}
             onGenerate={() => genSchedule("fc26")}
             onScore={setFcScore}
+            onTeam={(id, slot, v) => setMatchTeam("fc26", id, slot, v)}
             onAddTiebreak={(a, b) => addTiebreak("fc26", a, b)}
             onSetTiebreakWinner={(i, w) => setTiebreakWinner("fc26", i, w)}
-            shuffling={shufflingKind === "fc26"}
             genId={genId.fc26}
             readOnly={!isPanitia}
           />
@@ -1059,9 +1134,9 @@ function App() {
             tiebreaks={data.ctr.tiebreaks}
             onGenerate={() => genSchedule("ctr")}
             onRace={setCtrRace}
+            onTeam={(id, slot, v) => setMatchTeam("ctr", id, slot, v)}
             onAddTiebreak={(a, b) => addTiebreak("ctr", a, b)}
             onSetTiebreakWinner={(i, w) => setTiebreakWinner("ctr", i, w)}
-            shuffling={shufflingKind === "ctr"}
             genId={genId.ctr}
             readOnly={!isPanitia}
           />
@@ -1117,7 +1192,6 @@ function Overview({ mlD, fcStand, ctrStand, sgStand }) {
           <div>
             <PodiumRow rank={1} team={mlD.champion} />
             <PodiumRow rank={2} team={mlD.runnerUp} />
-            <PodiumRow rank={3} team={mlD.thirdPlace} />
           </div>
         ) : (
           <p className="text-xs text-slate-500 italic">Bagan belum selesai — lihat tab Mobile Legends.</p>
@@ -1151,83 +1225,163 @@ function Overview({ mlD, fcStand, ctrStand, sgStand }) {
   );
 }
 
-const ML_BYE_LABEL = "Tim C";
-const ML_POSITION_LABELS = ["Tim A", "Tim B", "Tim D"];
+// Susunan bracket ML sekarang diinput manual oleh panitia (bukan diundi
+// live di aplikasi), karena pengundian sudah dilakukan sebelumnya saat
+// Technical Meeting. Panitia tinggal memasukkan hasil undian TM ke sini.
+const ML_SLOTS = [
+  { key: "bye", label: "Tim C — Bye (langsung ke Upper Bracket Ronde 2)" },
+  { key: "a", label: "Tim A (Match 1)" },
+  { key: "b", label: "Tim B (Match 1)" },
+  { key: "d", label: "Tim D (Match 2)" },
+  { key: "e", label: "Tim E (Match 2)" },
+];
 
-function MLLiveDraw({ data, onCommitBye, onCommitPairing, onSetPending, readOnly }) {
-  const pending = data.pending || [];
+function MLManualSetup({ data, onCommit, readOnly }) {
   const bracketReady = !!(data.m1 && data.m2);
+  const [sel, setSel] = useState({
+    bye: data.byeTeam || "",
+    a: (data.m1 && data.m1.a) || "",
+    b: (data.m1 && data.m1.b) || "",
+    d: (data.m2 && data.m2.a) || "",
+    e: (data.m2 && data.m2.b) || "",
+  });
 
   if (bracketReady) return null;
 
-  let stage = "bye";
-  let pool = SUBDITS;
-  let stageLabel = `Mengundi ${ML_BYE_LABEL} (langsung lolos ke Upper Bracket Ronde 2)`;
-  let spinLabelShort = ML_BYE_LABEL;
+  const chosen = ML_SLOTS.map((s) => sel[s.key]).filter(Boolean);
+  const allFilled = ML_SLOTS.every((s) => sel[s.key]);
+  const hasDup = new Set(chosen).size !== chosen.length;
+  const canSubmit = allFilled && !hasDup;
 
-  if (data.byeTeam) {
-    pool = SUBDITS.filter((s) => s !== data.byeTeam && !pending.includes(s));
-    stage = `slot${pending.length}`;
-    stageLabel = `Mengundi ${ML_POSITION_LABELS[pending.length]}`;
-    spinLabelShort = ML_POSITION_LABELS[pending.length];
-  }
-
-  const handleFinish = (winner) => {
-    if (stage === "bye") {
-      onCommitBye(winner);
-      return;
-    }
-    const newPending = [...pending, winner];
-    if (newPending.length === 3) {
-      const last = SUBDITS.filter((s) => s !== data.byeTeam && !newPending.includes(s))[0];
-      onCommitPairing([...newPending, last]);
-    } else {
-      onSetPending(newPending);
-    }
+  const handleChange = (key, val) => setSel((prev) => ({ ...prev, [key]: val }));
+  const handleSubmit = () => {
+    if (!canSubmit) return;
+    onCommit(sel.bye, sel.a, sel.b, sel.d, sel.e);
   };
 
-  const timeline = [
-    { label: ML_BYE_LABEL, value: data.byeTeam },
-    { label: "Tim A", value: pending[0] },
-    { label: "Tim B", value: pending[1] },
-    { label: "Tim D", value: pending[2] },
-  ];
+  if (readOnly) {
+    return (
+      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5 mb-8 text-sm text-slate-400 italic">
+        Bracket Mobile Legends belum disusun oleh panitia.
+      </div>
+    );
+  }
 
   return (
     <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5 mb-8">
-      <div className="text-xs font-black uppercase tracking-wide text-rose-300 mb-4">🎡 Undian Langsung Bagan Mobile Legends</div>
-      <div className="grid md:grid-cols-[auto_1fr] gap-6 items-center">
-        <SpinWheel key={stage} options={pool} onFinish={handleFinish} spinLabel={`Putar untuk: ${spinLabelShort}`} disabled={readOnly} />
-        <div>
-          <p className="text-sm text-slate-300 mb-3">{stageLabel}</p>
-          <div className="space-y-1.5">
-            {timeline.map((t) => (
-              <div key={t.label} className="flex items-center gap-2 text-xs bg-slate-800/50 rounded px-2.5 py-1.5">
-                <span className="w-28 text-slate-500 font-bold">{t.label}</span>
-                <Pill team={t.value} />
-              </div>
-            ))}
+      <div className="text-xs font-black uppercase tracking-wide text-rose-300 mb-1">🎯 Susun Bracket Sesuai Hasil Undian TM</div>
+      <p className="text-xs text-slate-500 mb-4">
+        Pilih subdit untuk tiap slot sesuai hasil undian yang sudah dilakukan saat Technical Meeting. Setiap subdit hanya boleh dipilih di satu slot.
+      </p>
+      <div className="grid sm:grid-cols-2 gap-3 max-w-2xl">
+        {ML_SLOTS.map((s) => (
+          <div key={s.key} className="flex flex-col gap-1">
+            <label className="text-[11px] font-bold text-slate-400">{s.label}</label>
+            <select
+              value={sel[s.key]}
+              onChange={(e) => handleChange(s.key, e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-sm text-slate-200"
+            >
+              <option value="">- pilih subdit -</option>
+              {SUBDITS.map((sd) => <option key={sd} value={sd}>{sd}</option>)}
+            </select>
           </div>
-        </div>
+        ))}
+      </div>
+      {hasDup && (
+        <div className="text-xs text-rose-400 font-semibold mt-3">⚠ Setiap subdit hanya boleh dipilih sekali. Cek kembali pilihanmu.</div>
+      )}
+      <button
+        onClick={handleSubmit}
+        disabled={!canSubmit}
+        className="mt-4 px-5 py-2 rounded-lg bg-amber-500 text-slate-950 text-xs font-black uppercase hover:bg-amber-400 disabled:opacity-40 disabled:cursor-default"
+      >
+        💾 Simpan Susunan Bracket
+      </button>
+    </div>
+  );
+}
+
+// Jadwal tetap pertandingan Mobile Legends. Nama tim ditampilkan otomatis
+// begitu diketahui (dari hasil undian / kemenangan match sebelumnya);
+// sebelum diketahui, ditampilkan keterangan generik (mis. "Menang Match 1").
+const ML_SCHEDULE_META = [
+  { no: 1, key: "m1", tanggal: "05/08/2026", waktu: "12.00 - 13.00", fallbackA: "Tim A", fallbackB: "Tim B" },
+  { no: 2, key: "m2", tanggal: "05/08/2026", waktu: "12.00 - 13.00", fallbackA: "Tim D", fallbackB: "Tim E" },
+  { no: 3, key: "ma", tanggal: "05/08/2026", waktu: "16.00 - 17.30", fallbackA: "Tim C", fallbackB: "Menang Match 1" },
+  { no: 4, key: "lb1", tanggal: "06/08/2026", waktu: "12.00 - 13.00", fallbackA: "Kalah Match 2", fallbackB: "Kalah Match 1" },
+  { no: 5, key: "lb2", tanggal: "06/08/2026", waktu: "12.00 - 13.00", fallbackA: "Kalah Match 3", fallbackB: "Menang Match 4" },
+  { no: 6, key: "m3", tanggal: "06/08/2026", waktu: "16.00 - 17.30", fallbackA: "Menang Match 3", fallbackB: "Menang Match 2", labelOverride: "Semifinal" },
+  { no: 7, key: "lb3", tanggal: "06/08/2026", waktu: "16.00 - 17.30", fallbackA: "Kalah Match 6", fallbackB: "Menang Match 5", labelOverride: "Final Lower Bracket" },
+  { no: 8, key: "gf", tanggal: "10/08/2026", waktu: "16.00 - 17.00", fallbackA: "Menang Match 6", fallbackB: "Menang Match 7", labelOverride: "Grandfinal" },
+];
+
+function ScheduleTeamCell({ team, fallback }) {
+  if (team) return <Pill team={team} />;
+  return <span className="text-slate-500 italic">{fallback}</span>;
+}
+
+function MLScheduleTable({ mlD }) {
+  const teamsByKey = {
+    m1: mlD.m1Teams, m2: mlD.m2Teams, ma: mlD.maTeams,
+    lb1: mlD.lb1Teams, lb2: mlD.lb2Teams, m3: mlD.m3Teams,
+    lb3: mlD.lb3Teams, gf: mlD.gfTeams,
+  };
+  return (
+    <div className="mb-8">
+      <div className="text-xs font-black uppercase tracking-wide text-cyan-300 mb-2">🗓 Jadwal Pertandingan Mobile Legends</div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
+          <thead className="bg-slate-800/60 text-slate-400">
+            <tr>
+              <th className="px-2 py-2 text-center">Match</th>
+              <th className="px-2 py-2 text-left">Tanggal</th>
+              <th className="px-2 py-2 text-left">Tim</th>
+              <th className="px-2 py-2 text-left">Waktu</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ML_SCHEDULE_META.map((row) => {
+              const t = teamsByKey[row.key] || {};
+              return (
+                <tr key={row.key} className="border-t border-slate-800">
+                  <td className="px-2 py-2 text-center font-bold text-slate-300">{row.no}</td>
+                  <td className="px-2 py-2 text-slate-400">{row.tanggal}</td>
+                  <td className="px-2 py-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {row.labelOverride && (
+                        <span className="text-[10px] uppercase font-black text-amber-400 mr-1">{row.labelOverride}:</span>
+                      )}
+                      <ScheduleTeamCell team={t.a} fallback={row.fallbackA} />
+                      <span className="text-slate-600">vs</span>
+                      <ScheduleTeamCell team={t.b} fallback={row.fallbackB} />
+                    </div>
+                  </td>
+                  <td className="px-2 py-2 text-slate-400">{row.waktu}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   );
 }
 
-function MLTab({ data, mlD, onCommitBye, onCommitPairing, onReset, onScore, onSetPending, readOnly }) {
+function MLTab({ data, mlD, onCommitManual, onReset, onScore, readOnly }) {
   const bracketReady = !!(data.m1 && data.m2);
   const scores = data.scores || {};
   return (
     <div>
       <div className="flex flex-wrap gap-2 mb-6">
-        {!readOnly && (
+        {!readOnly && bracketReady && (
           <button onClick={onReset} className="px-4 py-2 rounded-lg border border-slate-700 text-slate-400 text-xs font-bold hover:bg-slate-800">
-            🔁 Ulangi Undian dari Awal
+            🔁 Atur Ulang Susunan Tim
           </button>
         )}
       </div>
 
-      <MLLiveDraw data={data} onCommitBye={onCommitBye} onCommitPairing={onCommitPairing} onSetPending={onSetPending} readOnly={readOnly} />
+      <MLManualSetup data={data} onCommit={onCommitManual} readOnly={readOnly} />
 
       {data.byeTeam && bracketReady && (
         <div className="mb-4 text-sm text-slate-300">
@@ -1235,43 +1389,18 @@ function MLTab({ data, mlD, onCommitBye, onCommitPairing, onReset, onScore, onSe
         </div>
       )}
 
+      {bracketReady && <MLScheduleTable mlD={mlD} />}
+
       {bracketReady && !readOnly && (
         <p className="text-xs text-slate-500 mb-4 max-w-2xl">
           Setiap match Best of 3 (BO3). Klik tombol <span className="text-amber-300 font-bold">+</span> pada subdit yang memenangkan satu game; skor otomatis dikunci begitu salah satu unggul 2 game (misal 2-1). Klik <span className="font-bold">−</span> untuk mengoreksi jika salah input.
         </p>
       )}
 
-      <div className="space-y-8 overflow-x-auto pb-4">
-        <div>
-          <div className="text-xs font-black uppercase text-emerald-400 mb-2">Upper Bracket</div>
-          <div className="flex gap-4 items-center">
-            <div className="flex flex-col justify-center">
-              <MLMatchBox title="Tim A vs Tim B" teams={mlD.m1Teams} score={scores.m1} winner={mlD.m1Winner} onScore={(side, d) => onScore("m1", side, d)} readOnly={readOnly} />
-            </div>
-            <div className="flex flex-col gap-3">
-              <MLMatchBox title="Tim D vs Tim E" teams={mlD.m2Teams} score={scores.m2} winner={mlD.m2Winner} onScore={(side, d) => onScore("m2", side, d)} readOnly={readOnly} />
-              <MLMatchBox title="Tim C vs Menang (A vs B)" teams={mlD.maTeams} score={scores.ma} winner={mlD.maWinner} onScore={(side, d) => onScore("ma", side, d)} readOnly={readOnly} />
-            </div>
-            <MLMatchBox title="Juara Upper Bracket" teams={mlD.m3Teams} score={scores.m3} winner={mlD.m3Winner} onScore={(side, d) => onScore("m3", side, d)} readOnly={readOnly} />
-          </div>
-        </div>
-
-        <div>
-          <div className="text-xs font-black uppercase text-orange-400 mb-2">Lower Bracket</div>
-          <div className="flex gap-4 items-center">
-            <MLMatchBox title="Kalah (A vs B) vs Kalah (D vs E)" teams={mlD.lb1Teams} score={scores.lb1} winner={mlD.lb1Winner} onScore={(side, d) => onScore("lb1", side, d)} readOnly={readOnly} />
-            <MLMatchBox title="Juara Lower Bracket" teams={mlD.lb2Teams} score={scores.lb2} winner={mlD.lb2Winner} onScore={(side, d) => onScore("lb2", side, d)} readOnly={readOnly} />
-          </div>
-        </div>
-
-        <div>
-          <div className="text-xs font-black uppercase text-amber-400 mb-2">Grand Final</div>
-          <div className="flex gap-4 items-center">
-            <MLMatchBox title="Grand Final" teams={mlD.gfTeams} score={scores.gf} winner={mlD.gfWinner} onScore={(side, d) => onScore("gf", side, d)} readOnly={readOnly} />
-            {mlD.needsReset && (
-              <MLMatchBox title="Grand Final Reset (Bracket Reset)" teams={mlD.gfResetTeams} score={scores.gfReset} winner={mlD.gfResetWinner} onScore={(side, d) => onScore("gfReset", side, d)} readOnly={readOnly} />
-            )}
-          </div>
+      <div className="overflow-x-auto pb-3">
+        <div className="space-y-10 w-max">
+          <MLUpperBracket mlD={mlD} scores={scores} onScore={onScore} readOnly={readOnly} />
+          <MLLowerBracket mlD={mlD} scores={scores} onScore={onScore} readOnly={readOnly} />
         </div>
       </div>
 
@@ -1279,30 +1408,31 @@ function MLTab({ data, mlD, onCommitBye, onCommitPairing, onReset, onScore, onSe
         <div className="mt-6 bg-amber-500/10 border border-amber-500/40 rounded-xl p-4">
           <PodiumRow rank={1} team={mlD.champion} />
           <PodiumRow rank={2} team={mlD.runnerUp} />
-          <PodiumRow rank={3} team={mlD.thirdPlace} />
         </div>
       )}
     </div>
   );
 }
 
-function RoundRobinTab({ title, rules, rounds, standings, tiebreaks, onGenerate, onScore, onAddTiebreak, onSetTiebreakWinner, shuffling, genId, readOnly }) {
+function RoundRobinTab({ title, rules, rounds, standings, tiebreaks, onGenerate, onScore, onTeam, onAddTiebreak, onSetTiebreakWinner, genId, readOnly }) {
   return (
     <div>
       <p className="text-xs text-slate-500 mb-4 max-w-2xl">{rules}</p>
       {!readOnly && (
-        <button
-          onClick={onGenerate}
-          disabled={shuffling}
-          className="px-4 py-2 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30 mb-6 disabled:opacity-50 disabled:cursor-default"
-        >
-          {shuffling ? "🎲 Mengacak..." : rounds ? "🎲 Acak Ulang Jadwal" : "🎲 Acak Jadwal Pertandingan"}
-        </button>
+        <>
+          <button
+            onClick={onGenerate}
+            className="px-4 py-2 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30 mb-2"
+          >
+            {rounds ? "🗓️ Buat Ulang Jadwal" : "🗓️ Buat Jadwal Pertandingan"}
+          </button>
+          <p className="text-[11px] text-slate-500 mb-6 max-w-2xl">
+            Jadwal ronde dibuat otomatis, tapi tim untuk tiap match TIDAK diacak — pilih sendiri tim yang bertanding di tiap match lewat dropdown di bawah, sesuai hasil undian Technical Meeting.
+          </p>
+        </>
       )}
 
-      {shuffling && <ShuffleOverlay label="Menyusun jadwal EA Sports FC 26..." />}
-
-      {!shuffling && rounds && (
+      {rounds && (
         <div key={genId} className="grid lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-4">
             {rounds.map((r, rIdx) => (
@@ -1310,15 +1440,16 @@ function RoundRobinTab({ title, rules, rounds, standings, tiebreaks, onGenerate,
                 <div className="text-xs font-bold uppercase text-slate-500 mb-1.5">Ronde {r.round}</div>
                 <div className="space-y-1.5">
                   {r.matches.map((m) => (
-                    <div key={m.id} className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                      <Pill team={m.a} />
+                    <div key={m.id} className="flex items-center gap-2 flex-wrap bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
+                      <TeamSelect value={m.a} onChange={(v) => onTeam(m.id, "a", v)} readOnly={readOnly} />
                       {readOnly ? (
                         <span className="w-12 text-center text-sm text-slate-300 tabular-nums">{m.scoreA ?? "-"}</span>
                       ) : (
                         <input
                           type="number" min="0" value={m.scoreA ?? ""} placeholder="-"
+                          disabled={!m.a || !m.b}
                           onChange={(e) => onScore(m.id, "scoreA", e.target.value)}
-                          className="w-12 bg-slate-800 border border-slate-700 rounded text-center text-sm py-1"
+                          className="w-12 bg-slate-800 border border-slate-700 rounded text-center text-sm py-1 disabled:opacity-40"
                         />
                       )}
                       <span className="text-slate-600 text-xs">vs</span>
@@ -1327,11 +1458,12 @@ function RoundRobinTab({ title, rules, rounds, standings, tiebreaks, onGenerate,
                       ) : (
                         <input
                           type="number" min="0" value={m.scoreB ?? ""} placeholder="-"
+                          disabled={!m.a || !m.b}
                           onChange={(e) => onScore(m.id, "scoreB", e.target.value)}
-                          className="w-12 bg-slate-800 border border-slate-700 rounded text-center text-sm py-1"
+                          className="w-12 bg-slate-800 border border-slate-700 rounded text-center text-sm py-1 disabled:opacity-40"
                         />
                       )}
-                      <Pill team={m.b} />
+                      <TeamSelect value={m.b} onChange={(v) => onTeam(m.id, "b", v)} readOnly={readOnly} />
                     </div>
                   ))}
                 </div>
@@ -1350,25 +1482,27 @@ function RoundRobinTab({ title, rules, rounds, standings, tiebreaks, onGenerate,
   );
 }
 
-function CtrTab({ rounds, standings, tiebreaks, onGenerate, onRace, onAddTiebreak, onSetTiebreakWinner, shuffling, genId, readOnly }) {
+function CtrTab({ rounds, standings, tiebreaks, onGenerate, onRace, onTeam, onAddTiebreak, onSetTiebreakWinner, genId, readOnly }) {
   return (
     <div>
       <p className="text-xs text-slate-500 mb-4 max-w-2xl">
         Sistem: Setengah kompetisi, Best of 3 per pertandingan. Menang = 1 poin, Kalah = 0 poin.
       </p>
       {!readOnly && (
-        <button
-          onClick={onGenerate}
-          disabled={shuffling}
-          className="px-4 py-2 rounded-lg bg-orange-500/20 border border-orange-500/50 text-orange-300 text-xs font-bold hover:bg-orange-500/30 mb-6 disabled:opacity-50 disabled:cursor-default"
-        >
-          {shuffling ? "🎲 Mengacak..." : rounds ? "🎲 Acak Ulang Jadwal" : "🎲 Acak Jadwal Pertandingan"}
-        </button>
+        <>
+          <button
+            onClick={onGenerate}
+            className="px-4 py-2 rounded-lg bg-orange-500/20 border border-orange-500/50 text-orange-300 text-xs font-bold hover:bg-orange-500/30 mb-2"
+          >
+            {rounds ? "🗓️ Buat Ulang Jadwal" : "🗓️ Buat Jadwal Pertandingan"}
+          </button>
+          <p className="text-[11px] text-slate-500 mb-6 max-w-2xl">
+            Jadwal ronde dibuat otomatis, tapi tim untuk tiap match TIDAK diacak — pilih sendiri tim yang bertanding di tiap match lewat dropdown di bawah, sesuai hasil undian Technical Meeting.
+          </p>
+        </>
       )}
 
-      {shuffling && <ShuffleOverlay label="Menyusun jadwal Crash Team Racing..." />}
-
-      {!shuffling && rounds && (
+      {rounds && (
         <div key={genId} className="grid lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-4">
             {rounds.map((r, rIdx) => (
@@ -1379,8 +1513,10 @@ function CtrTab({ rounds, standings, tiebreaks, onGenerate, onRace, onAddTiebrea
                     const winner = ctrMatchWinner(m.races);
                     return (
                       <div key={m.id} className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2">
-                        <div className="flex items-center gap-2 mb-1.5">
-                          <Pill team={m.a} /><span className="text-slate-600 text-xs">vs</span><Pill team={m.b} />
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                          <TeamSelect value={m.a} onChange={(v) => onTeam(m.id, "a", v)} readOnly={readOnly} />
+                          <span className="text-slate-600 text-xs">vs</span>
+                          <TeamSelect value={m.b} onChange={(v) => onTeam(m.id, "b", v)} readOnly={readOnly} />
                           {winner && <span className="ml-auto text-xs font-bold text-emerald-400">Menang: {winner === "a" ? m.a : m.b}</span>}
                         </div>
                         <div className="flex gap-2">
@@ -1393,8 +1529,9 @@ function CtrTab({ rounds, standings, tiebreaks, onGenerate, onRace, onAddTiebrea
                               <select
                                 key={i}
                                 value={m.races[i] || ""}
+                                disabled={!m.a || !m.b}
                                 onChange={(e) => onRace(m.id, i, e.target.value)}
-                                className="bg-slate-800 border border-slate-700 rounded text-xs px-1.5 py-1"
+                                className="bg-slate-800 border border-slate-700 rounded text-xs px-1.5 py-1 disabled:opacity-40"
                               >
                                 <option value="">Race {i + 1}</option>
                                 <option value="a">{m.a} menang</option>
